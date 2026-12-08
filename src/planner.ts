@@ -39,7 +39,8 @@ export interface SdkPlannerOptions {
 
 /** Real planner: a read-only Agent SDK session whose final output is schema-validated (one retry). */
 export function createSdkPlanner(opts: SdkPlannerOptions = {}) {
-  const jsonSchema = z.toJSONSchema(PlannerOutputSchema) as Record<string, unknown>;
+  // The CLI's schema validator doesn't know zod's `$schema` (2020-12) URI, so drop it.
+  const { $schema: _omit, ...jsonSchema } = z.toJSONSchema(PlannerOutputSchema) as Record<string, unknown>;
 
   async function once(i: PlannerInput, errors?: string): Promise<{ result: PlannerResult; error?: string }> {
     const q = query({

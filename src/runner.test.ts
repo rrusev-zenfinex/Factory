@@ -151,6 +151,16 @@ describe('runner (no LLM calls)', () => {
     expect((await advance(run.id, approve.d)).state).toBe('escalated');
   });
 
+  it('a gate answered out-of-band (factory answer) is picked up on resume without a duplicate question', async () => {
+    const { d } = deps({ planner: [planResult({ risk: { level: 'high', triggers: ['auth'] } })] });
+    const run = await newRun();
+    expect((await advance(run.id, d)).state).toBe('awaiting_plan_gate');
+    store.answerQuestion(store.openQuestion(run.id, 'gate')!.id, 'yes');
+    const done = await advance(run.id, deps({}).d);
+    expect(done.state).toBe('awaiting_human'); // gate passed, ran to the (dry-run) end
+    expect(store.answeredQuestions(run.id, 'gate')).toHaveLength(1);
+  });
+
   it('an invalid planner plan fails the run', async () => {
     const bad = { output: { kind: 'plan', question: null, plan: { ...body(), requirements: [] } } } as unknown as PlannerResult;
     const { d } = deps({ planner: [bad] });

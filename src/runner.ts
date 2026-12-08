@@ -123,14 +123,19 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
   async awaiting_plan_gate(run, { store, ask, gateRules }) {
     const p = plan(run, store);
     const reasons = evaluateGates(p, gateRules ?? DEFAULT_GATE_RULES);
-    let q = store.openQuestion(run.id, 'gate');
+    // One gate question per plan version; an answer given out-of-band (`factory answer`) is picked up here.
+    const prefix = `[plan v${p.planVersion}] `;
+    let q = store.findQuestion(run.id, 'gate', prefix);
     if (!q) {
-      store.addQuestion(run.id, 'gate', `Human review required (${reasons.join(', ')}).\n\n${renderPlan(p)}\nApprove this plan? (yes/no)`);
-      q = store.openQuestion(run.id, 'gate')!;
+      store.addQuestion(run.id, 'gate', `${prefix}Human review required (${reasons.join(', ')}).\n\n${renderPlan(p)}\nApprove this plan? (yes/no)`);
+      q = store.findQuestion(run.id, 'gate', prefix)!;
     }
-    const answer = ask ? await ask(q.question) : null;
-    if (answer === null) return { pause: true };
-    store.answerQuestion(q.id, answer);
+    let answer = q.answer;
+    if (answer === null) {
+      answer = ask ? await ask(q.question) : null;
+      if (answer === null) return { pause: true };
+      store.answerQuestion(q.id, answer);
+    }
     return /^y(es)?$/i.test(answer.trim()) ? { type: 'gate_approved' } : { type: 'gate_rejected' };
   },
 

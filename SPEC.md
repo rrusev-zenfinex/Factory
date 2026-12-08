@@ -195,7 +195,7 @@ More rules will be defined during development. Rule storage: versioned config, e
   "decisions": [{ "title": "...", "rationale": "..." }]
 }
 ```
-Slices: implementer gets tasks and requirements; tester gets contracts, acceptance criteria, and dependencies; reviewer gets the full plan; UI author gets UI-relevant requirements and contracts. A rendered Markdown view is generated for humans and the PR description. Plans are versioned; any replan is recorded.
+Slices: implementer gets tasks, requirements, and contracts (it must implement them); tester gets contracts, acceptance criteria, and dependencies; reviewer gets the full plan; UI author gets UI-relevant requirements and contracts. A rendered Markdown view is generated for humans and the PR description. Plans are versioned; any replan is recorded.
 
 ## 8. Memory
 

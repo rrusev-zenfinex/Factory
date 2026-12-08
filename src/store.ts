@@ -141,6 +141,14 @@ export class Store {
     return r && toQuestion(r);
   }
 
+  /** Latest question of this kind whose text starts with `prefix` (answered or not). */
+  findQuestion(runId: string, kind: QuestionRow['kind'], prefix: string): QuestionRow | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM pending_questions WHERE run_id = ? AND kind = ? AND substr(question, 1, length(?)) = ? ORDER BY id DESC LIMIT 1")
+      .get(runId, kind, prefix, prefix) as Record<string, unknown> | undefined;
+    return r && toQuestion(r);
+  }
+
   answerQuestion(id: number, answer: string): void {
     this.db.prepare('UPDATE pending_questions SET answer = ?, answered_at = ? WHERE id = ?').run(answer, now(), id);
   }

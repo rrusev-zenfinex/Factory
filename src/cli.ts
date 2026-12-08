@@ -13,6 +13,7 @@ import type { RunState } from './machine.js';
 
 const USAGE = `factory run "<prompt>" --target <repo> [--adapter prompt] [--model <id>] [--create-pr] [--non-interactive] [--stop-after <state>]
 factory resume <runId> [--non-interactive]
+factory answer <runId> "<text>"      (answer an open question or plan gate, then resume)
 factory status [<runId>]
 
 Env: FACTORY_DB (default .factory.db), FACTORY_WORK (default .work)`;
@@ -79,6 +80,15 @@ async function main(): Promise<void> {
       } finally {
         close();
       }
+    } else if (cmd === 'answer') {
+      // Answer the run's open clarifying question or plan gate out-of-band; then `resume` continues.
+      const [id, ...text] = positionals;
+      const run = id ? store.getRun(id) : undefined;
+      if (!run || !text.length) throw new Error(USAGE);
+      const q = store.openQuestion(run.id, run.state === 'awaiting_plan_gate' ? 'gate' : 'clarify');
+      if (!q) throw new Error(`Run ${run.id} has no open question (state=${run.state})`);
+      store.answerQuestion(q.id, text.join(' '));
+      console.error(`Answered question ${q.id} for run ${run.id}`);
     } else if (cmd === 'status') {
       const id = positionals[0];
       const runs = id ? [store.getRun(id)].filter((r) => !!r) : store.listRuns();
