@@ -1,12 +1,10 @@
-import { useState } from 'react'
 import { api } from './api'
 import { usePoll, usd, when } from './hooks'
 import { stateClass } from './Live'
 
-export function History() {
+export function History({ onOpen }: { onOpen: (id: string) => void }) {
   const runs = usePoll(api.runs, 5000)
   const stats = usePoll(api.stats, 5000)
-  const [open, setOpen] = useState<string | null>(null)
   const s = stats.data
 
   return (
@@ -50,7 +48,7 @@ export function History() {
         <thead><tr><th>Started</th><th>Work item</th><th>State</th><th>Cost</th><th /></tr></thead>
         <tbody>
           {(runs.data ?? []).map((r) => (
-            <FragmentRow key={r.id} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} id={r.id}
+            <FragmentRow key={r.id} onToggle={() => onOpen(r.id)}
               cells={[when(r.createdAt), r.title, <span key="s" className={`pill ${stateClass(r)}`}>{r.state}</span>, usd(r.costUsd)]} />
           ))}
         </tbody>
@@ -68,42 +66,11 @@ function Tile({ label, value }: { label: string; value: string }) {
   )
 }
 
-function FragmentRow({ cells, open, onToggle, id }: { cells: React.ReactNode[]; open: boolean; onToggle: () => void; id: string }) {
+function FragmentRow({ cells, onToggle }: { cells: React.ReactNode[]; onToggle: () => void }) {
   return (
-    <>
-      <tr>
-        {cells.map((c, i) => <td key={i}>{c}</td>)}
-        <td><button onClick={onToggle}>{open ? 'Hide' : 'Details'}</button></td>
-      </tr>
-      {open && (
-        <tr>
-          <td colSpan={cells.length + 1}><Detail id={id} /></td>
-        </tr>
-      )}
-    </>
-  )
-}
-
-function Detail({ id }: { id: string }) {
-  const d = usePoll(() => api.run(id))
-  if (d.error) return <p className="error">{d.error}</p>
-  if (!d.data) return <p className="muted">Loading…</p>
-  const { run, transitions, messages, plans } = d.data
-  return (
-    <div className="detail">
-      <p className="small muted">Run {run.id} · {run.target}</p>
-      {run.escalationReason && <p className="error">{run.escalationReason}</p>}
-      {plans.length > 0 && <p><strong>Plan v{plans[plans.length - 1]!.version}:</strong> {plans[plans.length - 1]!.plan.summary}</p>}
-      <div className="small">
-        {transitions.map((t, i) => <div key={i}><span className="muted">{when(t.at)}</span> {t.from} → {t.to} <em>({t.event})</em></div>)}
-      </div>
-      <h4>Agent messages</h4>
-      {messages.map((m) => (
-        <details key={m.id}>
-          <summary>{m.role} {m.direction} {m.costUsd ? `· ${usd(m.costUsd)}` : ''} <span className="muted small">{when(m.at)}</span></summary>
-          <pre>{m.content}</pre>
-        </details>
-      ))}
-    </div>
+    <tr>
+      {cells.map((c, i) => <td key={i}>{c}</td>)}
+      <td><button onClick={onToggle}>Open</button></td>
+    </tr>
   )
 }

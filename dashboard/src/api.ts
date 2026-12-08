@@ -17,15 +17,26 @@ export interface RunSummary {
 }
 export interface Transition { from: string; to: string; event: string; at: string }
 export interface Message { id: number; role: string; direction: string; content: string; tokensIn: number | null; tokensOut: number | null; costUsd: number | null; at: string }
-export interface Question { id: number; kind: 'clarify' | 'gate'; question: string; answer: string | null; askedAt: string; answeredAt: string | null }
+export interface Question { id: number; kind: 'clarify' | 'gate' | 'budget'; question: string; answer: string | null; askedAt: string; answeredAt: string | null }
+export interface RunOptions { createPr: boolean; stubs: boolean; stopAfter: string | null; budgetUsd: number | null; model: string | null }
+export interface PlanView {
+  summary: string
+  requirements: { id: string; text: string; acceptance: string[] }[]
+  tasks: { id: string; service: string; stack: string; description: string; requirements: string[] }[]
+  contracts: { service: string; kind: string; path: string; change: string }[]
+  dependencies: unknown[]
+  uiAffected: boolean
+  risk: { level: string; triggers: string[] }
+  assumptions: string[]
+}
 export interface RunDetail {
-  run: RunSummary & { workItem: { description: string } };
+  run: RunSummary & { workItem: { description: string; title: string; type: string }; options?: RunOptions; ctx: { prRef?: string } };
   transitions: Transition[];
   messages: Message[];
-  plans: { version: number; at: string; plan: { summary: string } }[];
+  plans: { version: number; at: string; plan: PlanView }[];
   questions: Question[];
 }
-export interface InboxItem { questionId: number; runId: string; kind: 'clarify' | 'gate'; question: string; askedAt: string; title: string; state: string }
+export interface InboxItem { questionId: number; runId: string; kind: 'clarify' | 'gate' | 'budget'; question: string; askedAt: string; title: string; state: string }
 export interface Stats {
   totalCostUsd: number;
   runs: number;
@@ -35,10 +46,22 @@ export interface Stats {
   perDay: { day: string; costUsd: number; tokensIn: number; tokensOut: number }[];
   perRole: { role: string; costUsd: number; messages: number }[];
 }
-export interface QueueItem { id: number; adapter: string; ref: string; target: string; status: string; runId: string | null; createdAt: string; startedAt: string | null }
+export interface QueueItem { id: number; adapter: string; ref: string; target: string; options: RunOptions; status: string; runId: string | null; createdAt: string; startedAt: string | null }
 export interface Decision { id: number; title: string; rationale: string; runId: string | null; files: string[]; status: 'active' | 'superseded' | 'stale'; source: string; createdAt: string; updatedAt: string }
 export interface Convention { id: number; stack: string; rule: string; status: 'proposed' | 'accepted' | 'rejected'; source: string; createdAt: string }
 export interface Service { name: string; stack: string; path: string; contract?: { kind: string; path?: string }; dependsOn: string[]; ui: boolean }
+export interface Settings {
+  targets: { name: string; path: string }[]
+  defaults: { createPr: boolean; budgetUsd: number }
+  caps: Record<'integration' | 'gates' | 'review' | 'ui' | 'ci', number>
+  gateRules: { requireHumanFor: string[] }
+  models: Partial<Record<string, string>>
+  workerEnabled: boolean
+}
+export interface DoctorCheck { name: string; ok: boolean; detail: string }
+export interface TargetCheck { ok: boolean; error?: string; warning?: string | null; services: { name: string; stack: string; ports: number[]; ui: boolean }[] }
+export interface WorkerStatus { enabled: boolean; running: boolean; active: { itemId: number | null; runId: string } | null }
+export interface LogLine { id: number; at: string; line: string }
 export interface SearchHit { kind: string; ref: string; text: string }
 
 const TOKEN_KEY = 'factory-token';
@@ -63,7 +86,22 @@ export const api = {
   inbox: () => req<InboxItem[]>('GET', '/api/inbox'),
   answer: (runId: string, answer: string) => req<{ answered: number }>('POST', `/api/runs/${runId}/answer`, { answer }),
   queue: () => req<QueueItem[]>('GET', '/api/queue'),
-  enqueue: (i: { adapter: string; ref: string; target: string }) => req<QueueItem>('POST', '/api/queue', i),
+  enqueue: (i: { adapter: string; ref: string; target: string; options?: Partial<RunOptions> }) => req<QueueItem>('POST', '/api/queue', i),
+  cancelQueued: (id: number) => req<unknown>('POST', `/api/queue/${id}/cancel`),
+  resume: (id: string) => req<unknown>('POST', `/api/runs/${id}/resume`),
+  cancel: (id: string) => req<unknown>('POST', `/api/runs/${id}/cancel`),
+  requeue: (id: string, guidance: string) => req<unknown>('POST', `/api/runs/${id}/requeue`, { guidance }),
+  postmerge: (id: string) => req<unknown>('POST', `/api/runs/${id}/postmerge`),
+  log: (id: string, after = 0) => req<LogLine[]>('GET', `/api/runs/${id}/log?after=${after}`),
+  diff: (id: string) => req<{ diff: string | null; note?: string }>('GET', `/api/runs/${id}/diff`),
+  artifacts: (id: string) => req<string[]>('GET', `/api/runs/${id}/artifacts`),
+  settings: () => req<Settings>('GET', '/api/settings'),
+  saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
+  doctor: () => req<DoctorCheck[]>('GET', '/api/doctor'),
+  validateTarget: (path: string) => req<TargetCheck>('POST', '/api/targets/validate', { path }),
+  worker: () => req<WorkerStatus>('GET', '/api/worker'),
+  setWorker: (enabled: boolean) => req<unknown>('POST', '/api/worker', { enabled }),
+  reindex: (target: string) => req<{ services: number; head: string; staled: number }>('POST', '/api/memory/reindex', { target }),
   decisions: () => req<Decision[]>('GET', '/api/memory/decisions'),
   addDecision: (d: { title: string; rationale: string }) => req<Decision>('POST', '/api/memory/decisions', d),
   patchDecision: (id: number, p: Partial<Pick<Decision, 'title' | 'rationale' | 'status'>>) => req<Decision>('PATCH', `/api/memory/decisions/${id}`, p),

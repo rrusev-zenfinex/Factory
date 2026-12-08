@@ -21,7 +21,7 @@ The whole pipeline runs with real agents:
 | UI | blind Playwright author (workspace C), headless run, UX expert on before/after screenshots |
 | CI + merge | waits for required checks, merges if branch protection allows, else `awaiting_human` |
 | Memory | decisions from merged runs, service index re-built from git HEAD, stale-decision flagging, proposed rules from reviews |
-| Dashboard | live status, history and cost, approval inbox, memory editor, new work item form |
+| Dashboard | the whole factory is operable from it: new work items with per-run options, queue (cancel), run detail (plan, timeline, live log, agent messages, diff, screenshots; resume / cancel / re-queue with guidance / post-merge check), approval inbox, history and cost, memory editor + re-index, settings (target repos with validation, defaults, loop caps, human-gate rules, models, worker pause) and a system-health check |
 
 ## Usage
 
@@ -40,6 +40,8 @@ npx tsx src/cli.ts serve                  # dashboard + API on :4317 + one-at-a-
 npx tsx src/cli.ts queue add "..." --target D:\FactorySandbox
 npx tsx src/cli.ts postmerge <runId>      # failed post-merge CI -> GitHub bug issue -> queued work item
 ```
+
+Start with `serve`, open the dashboard, register a target repository under Settings, then queue work from **New work item**. Only registered targets can be queued from the dashboard; the CLI is optional.
 
 For the dashboard UI: `npm --prefix dashboard install && npm --prefix dashboard run build`.
 

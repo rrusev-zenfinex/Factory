@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { api, type InboxItem } from './api'
 import { usePoll, when } from './hooks'
 
-export function Inbox({ onChange }: { onChange?: () => void }) {
+export function Inbox({ onChange, onOpen }: { onChange?: () => void; onOpen?: (id: string) => void }) {
   const inbox = usePoll(api.inbox, 3000)
   const items = inbox.data ?? []
   return (
@@ -11,13 +11,13 @@ export function Inbox({ onChange }: { onChange?: () => void }) {
       {inbox.error && <p className="error">{inbox.error}</p>}
       {items.length === 0 && <p className="muted">Nothing waiting for you.</p>}
       {items.map((i) => (
-        <Item key={i.questionId} item={i} onDone={() => { inbox.reload(); onChange?.() }} />
+        <Item key={i.questionId} item={i} onDone={() => { inbox.reload(); onChange?.() }} onOpen={onOpen} />
       ))}
     </section>
   )
 }
 
-function Item({ item, onDone }: { item: InboxItem; onDone: () => void }) {
+function Item({ item, onDone, onOpen }: { item: InboxItem; onDone: () => void; onOpen?: (id: string) => void }) {
   const [text, setText] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -38,10 +38,10 @@ function Item({ item, onDone }: { item: InboxItem; onDone: () => void }) {
   return (
     <div className="card">
       <div className="row">
-        <span className={`pill ${item.kind === 'gate' ? 'warn' : 'run'}`}>{item.kind === 'gate' ? 'plan gate' : 'question'}</span>
+        <span className={`pill ${item.kind === 'gate' ? 'warn' : 'run'}`}>{item.kind === 'gate' ? 'plan gate' : item.kind === 'budget' ? 'budget' : 'question'}</span>
         <strong>{item.title}</strong>
         <span className="spacer" />
-        <span className="muted small">{when(item.askedAt)} · run {item.runId}</span>
+        <span className="muted small">{when(item.askedAt)} · run {item.runId}</span>{onOpen && <button onClick={() => onOpen(item.runId)}>Open run</button>}
       </div>
       <pre className="question">{item.question}</pre>
       {item.kind === 'gate' ? (

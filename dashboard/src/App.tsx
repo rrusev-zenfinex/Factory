@@ -4,15 +4,20 @@ import { History } from './History'
 import { Inbox } from './Inbox'
 import { Live } from './Live'
 import { Memory } from './Memory'
+import { NewItem } from './NewItem'
+import { RunView } from './RunView'
+import { Settings } from './Settings'
 import { usePoll } from './hooks'
 
-type Tab = 'live' | 'history' | 'inbox' | 'memory' | 'new'
+type Tab = 'live' | 'history' | 'inbox' | 'memory' | 'new' | 'settings'
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('live')
   const inbox = usePoll(api.inbox, 3000)
   const waiting = inbox.data?.length ?? 0
   const [token, setTok] = useState(getToken())
+  const [runId, setRunId] = useState<string | null>(null)
+  const go = (t: Tab) => { setRunId(null); setTab(t) }
 
   const tabs: [Tab, string][] = [
     ['live', 'Live'],
@@ -20,6 +25,7 @@ export default function App() {
     ['inbox', waiting ? `Inbox (${waiting})` : 'Inbox'],
     ['memory', 'Memory'],
     ['new', 'New work item'],
+    ['settings', 'Settings'],
   ]
 
   return (
@@ -28,7 +34,7 @@ export default function App() {
         <h1>Software Factory</h1>
         <nav>
           {tabs.map(([k, label]) => (
-            <button key={k} className={tab === k ? 'tab active' : 'tab'} onClick={() => setTab(k)}>{label}</button>
+            <button key={k} className={tab === k ? 'tab active' : 'tab'} onClick={() => go(k)}>{label}</button>
           ))}
         </nav>
         <span className="spacer" />
@@ -41,58 +47,14 @@ export default function App() {
         />
       </header>
       <main>
-        {tab === 'live' && <Live />}
-        {tab === 'history' && <History />}
-        {tab === 'inbox' && <Inbox onChange={inbox.reload} />}
-        {tab === 'memory' && <Memory />}
-        {tab === 'new' && <NewItem onQueued={() => setTab('live')} />}
+        {runId && <RunView id={runId} onBack={() => setRunId(null)} />}
+        {!runId && tab === 'live' && <Live onOpen={setRunId} />}
+        {!runId && tab === 'history' && <History onOpen={setRunId} />}
+        {!runId && tab === 'inbox' && <Inbox onChange={inbox.reload} onOpen={setRunId} />}
+        {!runId && tab === 'memory' && <Memory />}
+        {!runId && tab === 'new' && <NewItem onQueued={() => go('live')} />}
+        {!runId && tab === 'settings' && <Settings />}
       </main>
     </div>
-  )
-}
-
-function NewItem({ onQueued }: { onQueued: () => void }) {
-  const [adapter, setAdapter] = useState('prompt')
-  const [ref, setRef] = useState('')
-  const [target, setTarget] = useState(localStorage.getItem('factory-target') ?? '')
-  const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    try {
-      await api.enqueue({ adapter, ref: ref.trim(), target: target.trim() })
-      localStorage.setItem('factory-target', target.trim())
-      setRef('')
-      setErr(null)
-      onQueued()
-    } catch (x) {
-      setErr((x as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <section>
-      <h2>New work item</h2>
-      <form onSubmit={submit} className="card">
-        <label>Source
-          <select value={adapter} onChange={(e) => setAdapter(e.target.value)}>
-            <option value="prompt">Prompt</option>
-            <option value="github">GitHub issue</option>
-          </select>
-        </label>
-        <label>{adapter === 'prompt' ? 'Prompt' : 'Issue reference (owner/repo#123)'}
-          <textarea value={ref} onChange={(e) => setRef(e.target.value)} rows={adapter === 'prompt' ? 6 : 1} />
-        </label>
-        <label>Target repository (local path)
-          <input value={target} onChange={(e) => setTarget(e.target.value)} placeholder="D:\FactorySandbox" />
-        </label>
-        {err && <p className="error">{err}</p>}
-        <button className="primary" disabled={busy || !ref.trim() || !target.trim()}>Queue work item</button>
-      </form>
-    </section>
   )
 }
