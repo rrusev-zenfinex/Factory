@@ -6,7 +6,10 @@ import { runIntegration } from './integration.js';
 import { createSdkPlanner } from './planner.js';
 import { runSdkAgent, type ToolPolicy } from './sdkAgent.js';
 import { loadServices } from './services.js';
+import { ensureInstalled } from './checks.js';
+import { verifyUi } from './uiVerify.js';
 import { git } from './workspace.js';
+import { dirname } from 'node:path';
 
 export interface RealAgentOptions {
   /** Accepted per-stack rules from memory (grown from review findings). */
@@ -102,7 +105,8 @@ export function createRealAgents(opts: RealAgentOptions = {}): Agents {
 
     async implementer({ plan, ws, failures, findings }) {
       const services = servicesFor(ws, plan);
-      const rules = [...new Set(services.flatMap((s) => opts.rules?.(s.stack) ?? []))];
+      ensureInstalled(ws.a, services, dirname(ws.a)); // trusted orchestrator step; the agent may not run installs
+      const rules =[...new Set(services.flatMap((s) => opts.rules?.(s.stack) ?? []))];
       const sections = [
         `# Plan slice\n${rel(slices.implementer(plan))}`,
         `# Services (descriptors: paths and the commands you may run)\n${rel(services.map((s) => ({ name: s.name, stack: s.stack, path: s.path, commands: { build: s.commands.build, lint: s.commands.lint, format: s.commands.format, unit: s.commands.unit }, contract: s.contract })))}`,
@@ -169,9 +173,6 @@ export function createRealAgents(opts: RealAgentOptions = {}): Agents {
       return { findings: r.output.findings as Finding[], proposedRules: r.output.proposedRules, usage: r.usage };
     },
 
-    // UI verification arrives with the Playwright stage; until then it passes without checking anything.
-    async uiVerify() {
-      return { ok: true, findings: [] };
-    },
+    uiVerify: ({ plan, ws }) => verifyUi(ws, plan, { models: { uiTester: model('uiTester'), uxExpert: model('uxExpert') }, onUsage: opts.onUsage }),
   };
 }

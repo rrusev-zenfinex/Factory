@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import type { Workspace } from './agents.js';
 import type { Failure, Plan, ServiceDescriptor } from './domain.js';
@@ -11,6 +11,20 @@ export function run(cwd: string, cmd: string, timeoutMs = 10 * 60_000): { code: 
   const r = spawnSync(cmd, { cwd, shell: true, encoding: 'utf8', timeout: timeoutMs });
   return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
+
+/** Run each service's `install` command once per worktree (fresh worktrees have no node_modules). */
+export function ensureInstalled(dir: string, services: ServiceDescriptor[], marker: string): void {
+  for (const s of services) {
+    const cmd = s.commands.install;
+    if (!cmd) continue;
+    const mark = join(marker, `.installed-${s.name}`);
+    if (existsSync(mark)) continue;
+    const r = run(dir, cmd);
+    if (r.code !== 0) throw new Error(`install failed for ${s.name} (${cmd}):\n${r.out.slice(-1500)}`);
+    writeFileSync(mark, new Date().toISOString());
+  }
+}
+
 
 const tail = (s: string, n = 1800) => (s.length > n ? '...' + s.slice(-n) : s);
 
@@ -75,6 +89,7 @@ function commitIfDirty(ws: Workspace, msg: string): void {
 export async function runChecks(ws: Workspace, plan: Plan): Promise<{ ok: boolean; failures: Failure[] }> {
   const byName = new Map(loadServices(ws.target).map((s) => [s.name, s]));
   const services = [...new Set(plan.tasks.map((t) => t.service))].map((n) => byName.get(n)).filter((s): s is ServiceDescriptor => !!s);
+  ensureInstalled(ws.a, services, dirname(ws.a));
   const failures: Failure[] = [];
   const fail = (svc: string, step: string, cmd: string, out: string): void => {
     failures.push({ id: `${svc}: ${step}`, request: cmd, expected: 'exit code 0', actual: tail(out), planRef: '-', cause: 'implementation' });
