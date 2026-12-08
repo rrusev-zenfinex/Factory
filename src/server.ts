@@ -68,6 +68,11 @@ const QueueBody = z.object({
   target: z.string().min(1).max(1024),
   options: RunOptionsSchema.partial().optional(),
 });
+const QuestionAnswerBody = z.object({
+  /** Free text (clarify / budget) or, for a plan gate, the explicit decision. */
+  answer: z.string().max(20_000).optional(),
+  action: z.enum(['approve', 'reject', 'revise']).optional(),
+});
 const RequeueBody = z.object({ guidance: z.string().max(20_000).default('') });
 const ValidateBody = z.object({ path: z.string().min(1).max(1024) });
 const ReindexBody = z.object({ target: z.string().min(1).max(1024) });
@@ -108,7 +113,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     const plans = (db.prepare('SELECT version, json, at FROM plans WHERE run_id = ? ORDER BY version').all(id) as { version: number; json: string; at: string }[]).map(
       (p) => ({ version: p.version, at: p.at, plan: JSON.parse(p.json) }),
     );
-    const questions = db.prepare('SELECT id, kind, question, answer, asked_at AS askedAt, answered_at AS answeredAt FROM pending_questions WHERE run_id = ? ORDER BY id').all(id);
+    const questions = store.questions(id);
     const messages = db
       .prepare('SELECT id, role, direction, content, tokens_in AS tokensIn, tokens_out AS tokensOut, cost_usd AS costUsd, at FROM agent_messages WHERE run_id = ? ORDER BY id')
       .all(id);
@@ -136,14 +141,14 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
   function inbox() {
     return db
       .prepare(
-        `SELECT q.id AS questionId, q.run_id AS runId, q.kind, q.question, q.asked_at AS askedAt, r.work_item AS workItem, r.state
+        `SELECT q.id AS questionId, q.run_id AS runId, q.kind, q.question, q.meta, q.asked_at AS askedAt, r.work_item AS workItem, r.state
          FROM pending_questions q JOIN runs r ON r.id = q.run_id
          WHERE q.answer IS NULL ORDER BY q.id`,
       )
       .all()
       .map((row) => {
-        const { workItem, ...rest } = row as Record<string, unknown> & { workItem: string };
-        return { ...rest, title: (JSON.parse(workItem) as { title: string }).title };
+        const { workItem, meta, ...rest } = row as Record<string, unknown> & { workItem: string; meta: string | null };
+        return { ...rest, meta: meta ? JSON.parse(meta) : null, title: (JSON.parse(workItem) as { title: string }).title };
       });
   }
 
@@ -204,6 +209,23 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
       opts.controller?.wake();
       return ok({ answered: q.id, runId });
     }
+    // Answer one specific question (the planning chat). Plan gates take an explicit decision, never guessed from prose.
+    if (seg[1] === 'questions' && seg[3] === 'answer' && seg.length === 4 && method === 'POST') {
+      const q = store.getQuestion(idParam(seg[2]));
+      if (!q) throw new HttpError(404, 'unknown question');
+      if (q.answer !== null) throw new HttpError(409, 'question already answered');
+      const b = await body(QuestionAnswerBody);
+      let text = b.answer?.trim() ?? '';
+      if (q.kind === 'gate') {
+        if (!b.action) throw new HttpError(400, 'a plan gate needs action: approve, reject or revise');
+        if (b.action === 'revise' && !text) throw new HttpError(400, 'say what should change');
+        text = b.action === 'approve' ? 'yes' : b.action === 'reject' ? 'no' : `revise: ${text}`;
+      } else if (!text) throw new HttpError(400, 'answer is empty');
+      store.answerQuestion(q.id, text);
+      opts.onAnswer?.(q.runId);
+      opts.controller?.wake();
+      return ok({ answered: q.id, runId: q.runId, remaining: store.openCount(q.runId, q.kind) });
+    }
     if (seg[1] === 'stats' && method === 'GET') return ok(stats());
     if (seg[1] === 'inbox' && method === 'GET') return ok(inbox());
 
@@ -216,7 +238,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
         const target = settings.resolveTarget(b.target);
         if (!target) throw new HttpError(400, `unknown target "${b.target}": register it under Settings first`);
         const merged = { ...settings.get().defaults, ...(b.options ?? {}) };
-        const item = queue.enqueue({ adapter: b.adapter, ref: b.ref, target, options: { ...b.options, createPr: merged.createPr } });
+        const item = queue.enqueue({ adapter: b.adapter, ref: b.ref, target, options: { ...b.options, createPr: merged.createPr, reviewPlan: merged.reviewPlan } });
         opts.controller?.wake();
         return ok(item, 201);
       }

@@ -55,6 +55,8 @@ export type Event =
   | { type: 'answered' }
   | { type: 'gate_approved' }
   | { type: 'gate_rejected' }
+  /** The human asked for changes to the plan; planning runs again with their feedback. */
+  | { type: 'gate_revise' }
   | { type: 'build_done' }
   | { type: 'integration_pass' }
   | { type: 'integration_fail'; failures: Failure[] }
@@ -125,6 +127,7 @@ export function transition(state: RunState, event: Event, ctx: RunCtx, caps: Cap
       break;
     case 'awaiting_plan_gate':
       if (event.type === 'gate_approved') return { state: 'building', ctx };
+      if (event.type === 'gate_revise') return { state: 'planning', ctx };
       if (event.type === 'gate_rejected')
         return { state: 'escalated', ctx: { ...ctx, escalationReason: 'plan rejected at human gate' } };
       break;

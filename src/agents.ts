@@ -60,6 +60,10 @@ export interface PlannerInput {
   qa: { question: string; answer: string }[];
   /** Relevant prior decisions from system memory, rendered as text. */
   memory?: string;
+  /** The latest plan when the human asked for changes; the planner revises it instead of starting over. */
+  previousPlan?: unknown;
+  /** 1-based clarification round (how many question batches have been asked so far + 1). */
+  round?: number;
 }
 export interface AgentUsage {
   tokensIn?: number;

@@ -245,6 +245,22 @@ describe('control plane', () => {
     expect((await raw(`/api/runs/${run.id}/artifacts/missing.png`)).status).toBe(404);
   });
 
+  it('answers a question by id; plan gates need an explicit action', async () => {
+    const run = store.createRun(workItem, 'T');
+    const c = store.addQuestion(run.id, 'clarify', 'Soft or hard?', { options: ['soft', 'hard'], round: 1 });
+    const g = store.addQuestion(run.id, 'gate', '[plan v1] Approve?');
+    expect((await json('POST', `/api/questions/${c}/answer`, { answer: '' })).status).toBe(400);
+    expect((await json('POST', `/api/questions/${c}/answer`, { answer: 'soft' })).status).toBe(200);
+    expect((await json('POST', `/api/questions/${c}/answer`, { answer: 'again' })).status).toBe(409);
+    expect(store.getQuestion(c)!.answer).toBe('soft');
+    expect((await json('POST', `/api/questions/${g}/answer`, { answer: 'yes' })).status).toBe(400); // no guessing from prose
+    expect((await json('POST', `/api/questions/${g}/answer`, { action: 'revise' })).status).toBe(400);
+    expect((await json('POST', `/api/questions/${g}/answer`, { action: 'revise', answer: 'add auth' })).status).toBe(200);
+    expect(store.getQuestion(g)!.answer).toBe('revise: add auth');
+    const d = (await (await json('GET', `/api/runs/${run.id}`)).json()) as { questions: { meta: { options: string[] } | null }[] };
+    expect(d.questions[0]!.meta!.options).toEqual(['soft', 'hard']);
+  });
+
   it('skills round-trip and validate the role', async () => {
     const ok = await json('PUT', '/api/skills', [{ role: 'reviewer', name: 'Sec', instructions: 'Check authz' }]);
     expect(ok.status).toBe(200);

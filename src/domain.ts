@@ -80,14 +80,27 @@ export const PlanSchema = PlanBodySchema.extend({
 export type Plan = z.infer<typeof PlanSchema>;
 
 // What the planner agent returns: a plan, or a question for the human.
+/** One clarifying question the planner puts to the human. */
+export const PlannerQuestionSchema = z.object({
+  text: z.string().min(1),
+  /** One short sentence: why the answer matters for the plan. */
+  why: z.string(),
+  /** 0-4 concrete suggested answers (the recommended one first). The human may always answer freely. */
+  options: z.array(z.string()).max(4),
+});
+export type PlannerQuestion = z.infer<typeof PlannerQuestionSchema>;
+
 export const PlannerOutputSchema = z
   .object({
     kind: z.enum(['plan', 'question']),
-    question: z.string().nullable(),
+    /** The planner's current understanding of the request, in a few sentences (shown in the planning chat). */
+    understanding: z.string(),
+    /** 1-3 questions when kind=question, otherwise empty. */
+    questions: z.array(PlannerQuestionSchema).max(3),
     plan: PlanBodySchema.nullable(),
   })
-  .refine((o) => (o.kind === 'plan' ? o.plan !== null : !!o.question), {
-    message: 'kind=plan requires plan; kind=question requires question',
+  .refine((o) => (o.kind === 'plan' ? o.plan !== null : o.questions.length > 0), {
+    message: 'kind=plan requires plan; kind=question requires at least one question',
   });
 export type PlannerOutput = z.infer<typeof PlannerOutputSchema>;
 

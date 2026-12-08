@@ -115,6 +115,12 @@ async function budgetCheck(run: RunRow, deps: Deps): Promise<Outcome | undefined
   return /^y(es)?$/i.test(answer.trim()) ? undefined : { type: 'abort', reason: `stopped at the budget limit ($${run.costUsd.toFixed(2)})` };
 }
 
+/** Risk-derived gate reasons, plus one when the human asked to review every plan. */
+function gateReasonsFor(run: RunRow, p: Plan, rules: GateRules | undefined): string[] {
+  const reasons = evaluateGates(p, rules ?? DEFAULT_GATE_RULES);
+  return run.options.reviewPlan && reasons.length === 0 ? ['you asked to review every plan'] : reasons;
+}
+
 function plan(run: RunRow, store: Store): Plan {
   const p = store.latestPlan(run.id);
   if (!p) throw new FatalRunError(`Run ${run.id} has no plan`);
@@ -130,22 +136,22 @@ function workspace(run: RunRow, deps: Deps, p: Plan): Workspace {
 const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> = {
   async planning(run, { store, agents, gateRules, memory }) {
     const qa = store.answeredQuestions(run.id, 'clarify').map((q) => ({ question: q.question, answer: q.answer! }));
+    const round = Math.max(0, ...store.questions(run.id).filter((q) => q.kind === 'clarify').map((q) => q.meta?.round ?? 0)) + 1;
     // Re-index from git HEAD so the planner never works from a stale picture of the system.
     const services = memory ? memory.reindex(run.target).services : loadServices(run.target);
-    const result = await agents.planner({ runId: run.id, target: run.target, workItem: run.workItem, services, qa, memory: memory?.planningContext(run.workItem) });
+    const result = await agents.planner({ runId: run.id, target: run.target, workItem: run.workItem, services, qa, memory: memory?.planningContext(run.workItem), previousPlan: store.latestPlan(run.id) ?? undefined, round });
     store.addMessage(run.id, 'planner', 'out', result.raw ?? JSON.stringify(result.output), result.usage);
 
     if (result.output.kind === 'question') {
-      store.addQuestion(run.id, 'clarify', result.output.question!);
+      for (const q of result.output.questions) store.addQuestion(run.id, 'clarify', q.text, { options: q.options, why: q.why, round, understanding: result.output.understanding });
       return { type: 'question' };
     }
     const version = (store.latestPlan(run.id)?.planVersion ?? 0) + 1;
     const parsed = PlanSchema.safeParse({ ...result.output.plan, planVersion: version, workItemId: run.workItem.id });
     if (!parsed.success) throw new FatalRunError(`Planner produced an invalid plan: ${parsed.error.message}`);
     store.savePlan(run.id, parsed.data);
-    return { type: 'plan_ready', uiAffected: parsed.data.uiAffected, gateReasons: evaluateGates(parsed.data, gateRules ?? DEFAULT_GATE_RULES) };
+    return { type: 'plan_ready', uiAffected: parsed.data.uiAffected, gateReasons: gateReasonsFor(run, parsed.data, gateRules) };
   },
-
   async awaiting_input(run, { store, ask }) {
     const q = store.openQuestion(run.id, 'clarify');
     if (!q) return { type: 'answered' }; // answered out-of-band (e.g. via dashboard) before resume
@@ -157,7 +163,7 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
 
   async awaiting_plan_gate(run, { store, ask, gateRules }) {
     const p = plan(run, store);
-    const reasons = evaluateGates(p, gateRules ?? DEFAULT_GATE_RULES);
+    const reasons = gateReasonsFor(run, p, gateRules);
     // One gate question per plan version; an answer given out-of-band (`factory answer`, dashboard) is picked up here.
     const prefix = `[plan v${p.planVersion}] `;
     let q = store.findQuestion(run.id, 'gate', prefix);
@@ -171,7 +177,15 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
       if (answer === null) return { pause: true };
       store.answerQuestion(q.id, answer);
     }
-    return /^y(es)?$/i.test(answer.trim()) ? { type: 'gate_approved' } : { type: 'gate_rejected' };
+    if (/^y(es)?$/i.test(answer.trim())) return { type: 'gate_approved' };
+    const revise = /^revise:\s*([\s\S]+)$/i.exec(answer.trim());
+    if (revise) {
+      // The feedback becomes an answered clarification, so the planner sees it (with the previous plan) on the next round.
+      const id = store.addQuestion(run.id, 'clarify', `Feedback on plan v${p.planVersion}`, { round: 0 });
+      store.answerQuestion(id, revise[1]!.trim());
+      return { type: 'gate_revise' };
+    }
+    return { type: 'gate_rejected' };
   },
 
   async building(run, deps) {

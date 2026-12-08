@@ -26,8 +26,8 @@ const body = (over: Partial<PlanBody> = {}): PlanBody => ({
   decisions: [],
   ...over,
 });
-const planResult = (over: Partial<PlanBody> = {}): PlannerResult => ({ output: { kind: 'plan', question: null, plan: body(over) } });
-const questionResult = (q: string): PlannerResult => ({ output: { kind: 'question', question: q, plan: null } });
+const planResult = (over: Partial<PlanBody> = {}): PlannerResult => ({ output: { kind: 'plan', understanding: '', questions: [], plan: body(over) } });
+const questionResult = (q: string): PlannerResult => ({ output: { kind: 'question', understanding: 'u', questions: [{ text: q, why: 'matters', options: ['a', 'b'] }], plan: null } });
 
 let tmp: string;
 let target: string;
@@ -90,6 +90,43 @@ describe('runner (no LLM calls)', () => {
     expect(done.state).toBe('escalated');
     expect(done.ctx.escalationReason).toMatch(/cancelled/);
     expect(store.getLog(run.id).length).toBeGreaterThan(0);
+  });
+  it('batched questions are stored with options and round; planning resumes only when all are answered', async () => {
+    const batch: PlannerResult = { output: { kind: 'question', understanding: 'delete a note', questions: [{ text: 'Soft or hard?', why: 'data loss', options: ['soft', 'hard'] }, { text: 'Auth?', why: 'security', options: [] }], plan: null } };
+    const { d } = deps({ planner: [batch, planResult()] });
+    const run = await newRun();
+    await advance(run.id, d);
+    const open = store.questions(run.id).filter((q) => q.kind === 'clarify');
+    expect(open).toHaveLength(2);
+    expect(open[0]!.meta).toMatchObject({ options: ['soft', 'hard'], round: 1, understanding: 'delete a note' });
+    store.answerQuestion(open[0]!.id, 'soft');
+    expect(store.openCount(run.id, 'clarify')).toBe(1);
+    store.answerQuestion(open[1]!.id, 'none');
+    const done = await advance(run.id, d);
+    expect(done.state).toBe('awaiting_human');
+  });
+
+  it('reviewPlan stops at the gate even for a low-risk plan; "revise:" re-plans with the feedback and the previous plan', async () => {
+    const seen: { qa: number; prev: boolean }[] = [];
+    const agents = createStubAgents({ planner: [planResult(), planResult({ summary: 'v2' })] }, { planner: async (i) => {
+      seen.push({ qa: i.qa.length, prev: !!i.previousPlan });
+      return planResult(seen.length === 1 ? {} : { summary: 'v2' });
+    } });
+    const d: Deps = { store, agents, workspaces: new WorkspaceManager(join(tmp, 'work')), pr: new DryRunPrService((s) => prOut.push(s)) };
+    const run = store.createRun(await new PromptAdapter().fetch('Add DELETE /notes/{id}'), target, { reviewPlan: true });
+    await advance(run.id, d);
+    expect(store.getRun(run.id)!.state).toBe('awaiting_plan_gate');
+    const gate = store.openQuestion(run.id, 'gate')!;
+    expect(gate.question).toContain('you asked to review every plan');
+    store.answerQuestion(gate.id, 'revise: also return the deleted note');
+    await advance(run.id, d); // re-plans, then parks at the gate again
+    expect(seen[1]).toEqual({ qa: 1, prev: true });
+    expect(store.latestPlan(run.id)!.planVersion).toBe(2);
+    const gate2 = store.openQuestion(run.id, 'gate')!;
+    expect(gate2.question).toContain('[plan v2]');
+    store.answerQuestion(gate2.id, 'no');
+    const done = await advance(run.id, d);
+    expect(done.ctx.escalationReason).toMatch(/rejected/);
   });
   it('integration fails twice then escalates; implementer gets failure reports, not test source', async () => {
     const f = { id: 'f1', request: 'DELETE /notes/1', expected: '204', actual: '500', planRef: 'R1' };
@@ -173,7 +210,7 @@ describe('runner (no LLM calls)', () => {
   });
 
   it('an invalid planner plan fails the run', async () => {
-    const bad = { output: { kind: 'plan', question: null, plan: { ...body(), requirements: [] } } } as unknown as PlannerResult;
+    const bad = { output: { kind: 'plan', understanding: '', questions: [], plan: { ...body(), requirements: [] } } } as unknown as PlannerResult;
     const { d } = deps({ planner: [bad] });
     const run = await newRun();
     const done = await advance(run.id, d);

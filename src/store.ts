@@ -21,12 +21,25 @@ export interface RunRow {
   updatedAt: string;
 }
 
+/** Extra, structured info shown with a question in the dashboard. */
+export interface QuestionMeta {
+  options?: string[];
+  why?: string;
+  /** Clarification round this question belongs to (1-based). */
+  round?: number;
+  /** The planner's understanding at the time it asked. */
+  understanding?: string;
+}
+
 export interface QuestionRow {
   id: number;
   runId: string;
   kind: 'clarify' | 'gate' | 'budget';
   question: string;
   answer: string | null;
+  meta: QuestionMeta | null;
+  askedAt: string;
+  answeredAt: string | null;
 }
 
 const SCHEMA = `
@@ -65,6 +78,8 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('options')) this.db.exec("ALTER TABLE runs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'");
     if (!cols.includes('cancel_requested')) this.db.exec('ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0');
+    const qcols = (this.db.prepare('PRAGMA table_info(pending_questions)').all() as { name: string }[]).map((c) => c.name);
+    if (!qcols.includes('meta')) this.db.exec('ALTER TABLE pending_questions ADD COLUMN meta TEXT');
   }
 
   close(): void {
@@ -158,8 +173,26 @@ export class Store {
     return r && (JSON.parse(r.json) as Plan);
   }
 
-  addQuestion(runId: string, kind: QuestionRow['kind'], question: string): void {
-    this.db.prepare('INSERT INTO pending_questions (run_id, kind, question, asked_at) VALUES (?,?,?,?)').run(runId, kind, question, now());
+  addQuestion(runId: string, kind: QuestionRow['kind'], question: string, meta?: QuestionMeta): number {
+    const r = this.db
+      .prepare('INSERT INTO pending_questions (run_id, kind, question, meta, asked_at) VALUES (?,?,?,?,?)')
+      .run(runId, kind, question, meta ? JSON.stringify(meta) : null, now());
+    return Number(r.lastInsertRowid);
+  }
+
+  getQuestion(id: number): QuestionRow | undefined {
+    const r = this.db.prepare('SELECT * FROM pending_questions WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r && toQuestion(r);
+  }
+
+  /** All questions of a run (every kind), oldest first. */
+  questions(runId: string): QuestionRow[] {
+    return (this.db.prepare('SELECT * FROM pending_questions WHERE run_id = ? ORDER BY id').all(runId) as Record<string, unknown>[]).map(toQuestion);
+  }
+
+  /** Number of unanswered questions of this kind. */
+  openCount(runId: string, kind: QuestionRow['kind']): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM pending_questions WHERE run_id = ? AND kind = ? AND answer IS NULL').get(runId, kind) as { n: number }).n;
   }
 
   /** The oldest unanswered question of this kind, if any. */
@@ -215,5 +248,8 @@ function toQuestion(r: Record<string, unknown>): QuestionRow {
     kind: r.kind as QuestionRow['kind'],
     question: r.question as string,
     answer: (r.answer as string | null) ?? null,
+    meta: r.meta ? (JSON.parse(r.meta as string) as QuestionMeta) : null,
+    askedAt: r.asked_at as string,
+    answeredAt: (r.answered_at as string | null) ?? null,
   };
 }

@@ -5,6 +5,8 @@ import { RiskTrigger } from './domain.js';
 export const RunOptionsSchema = z.object({
   /** Really push, open the PR, post the review, wait for CI and merge. Off = dry run. */
   createPr: z.boolean().default(false),
+  /** Always stop for a human to approve (or ask changes to) the plan before building, whatever its risk. */
+  reviewPlan: z.boolean().default(false),
   /** Canned agents (except the planner): nothing is implemented, tested, reviewed or merged. For experiments. */
   stubs: z.boolean().default(false),
   /** Run this stage, record its transition, then stop. */
@@ -26,9 +28,11 @@ export const SettingsSchema = z.object({
   defaults: z
     .object({
       createPr: z.boolean().default(false),
+      /** Default for new work items: review the plan with me before building. */
+      reviewPlan: z.boolean().default(true),
       budgetUsd: z.number().positive().default(5),
     })
-    .default({ createPr: false, budgetUsd: 5 }),
+    .default({ createPr: false, reviewPlan: true, budgetUsd: 5 }),
   /** Max failed rounds per loop before escalating to a human. */
   caps: z
     .object({

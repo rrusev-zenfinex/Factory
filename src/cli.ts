@@ -16,7 +16,7 @@ import { startServer } from './server.js';
 import { Store } from './store.js';
 import { TERMINAL_STATES, type RunState } from './machine.js';
 
-const USAGE = `factory run "<prompt>" --target <repo> [--adapter prompt|github] [--model <id>] [--create-pr] [--stubs] [--non-interactive] [--stop-after <state>] [--budget <usd>]
+const USAGE = `factory run "<prompt>" --target <repo> [--adapter prompt|github] [--model <id>] [--create-pr] [--review-plan] [--stubs] [--non-interactive] [--stop-after <state>] [--budget <usd>]
 factory resume <runId> [same options]
 factory answer <runId> "<text>"       answer an open question, plan gate or budget prompt, then resume
 factory status [<runId>]
@@ -31,6 +31,7 @@ Env: FACTORY_DB (default .factory.db), FACTORY_WORK (default .work), FACTORY_TOK
 interface Common {
   model?: string;
   createPr: boolean;
+  reviewPlan: boolean;
   interactive: boolean;
   stubs: boolean;
   stopAfter?: RunState;
@@ -40,7 +41,7 @@ interface Common {
 function makeDeps(store: Store, o: Common): { deps: Deps; memory: Memory; close: () => void } {
   const memory = new Memory(store.raw);
   const rl = o.interactive ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
-  const options = RunOptionsSchema.parse({ createPr: o.createPr, stubs: o.stubs, stopAfter: o.stopAfter ?? null, budgetUsd: o.budget, model: o.model ?? null });
+  const options = RunOptionsSchema.parse({ createPr: o.createPr, reviewPlan: o.reviewPlan, stubs: o.stubs, stopAfter: o.stopAfter ?? null, budgetUsd: o.budget, model: o.model ?? null });
   const deps = buildDeps(store, memory, options, new SettingsStore(store.raw).get(), {
     ask: rl ? async (q) => (await rl.question(`\n${q}\n> `)).trim() : undefined,
     log: (m) => console.error(m),
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
       adapter: { type: 'string', default: 'prompt' },
       model: { type: 'string' },
       'create-pr': { type: 'boolean', default: false },
+      'review-plan': { type: 'boolean', default: false },
       stubs: { type: 'boolean', default: false },
       'non-interactive': { type: 'boolean', default: false },
       'stop-after': { type: 'string' },
@@ -68,6 +70,7 @@ async function main(): Promise<void> {
   const common: Common = {
     model: values.model,
     createPr: values['create-pr']!,
+    reviewPlan: values['review-plan']!,
     interactive: !values['non-interactive'],
     stubs: values.stubs!,
     stopAfter: values['stop-after'] as RunState | undefined,
@@ -84,7 +87,7 @@ async function main(): Promise<void> {
       const ref = positionals[0];
       if (!ref || !values.target) throw new Error(USAGE);
       const workItem = await getAdapter(values.adapter!).fetch(ref);
-      const run = store.createRun(workItem, resolve(values.target), { createPr: common.createPr, stubs: common.stubs, stopAfter: common.stopAfter ?? null, budgetUsd: common.budget, model: common.model ?? null });
+      const run = store.createRun(workItem, resolve(values.target), { createPr: common.createPr, reviewPlan: common.reviewPlan, stubs: common.stubs, stopAfter: common.stopAfter ?? null, budgetUsd: common.budget, model: common.model ?? null });
       console.error(`Run ${run.id} created for "${workItem.title}"`);
       const { deps, close } = makeDeps(store, common);
       try {

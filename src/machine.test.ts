@@ -69,6 +69,11 @@ describe('state machine', () => {
     }
   });
 
+  it('a revise request at the plan gate returns to planning', () => {
+    const { trail } = walk('awaiting_plan_gate', [{ type: 'gate_revise' }]);
+    expect(trail).toContain('planning');
+  });
+
   it('planner questions park the run in awaiting_input and return to planning', () => {
     const { trail } = walk('planning', [{ type: 'question' }, { type: 'answered' }]);
     expect(trail).toEqual(['planning', 'awaiting_input', 'planning']);

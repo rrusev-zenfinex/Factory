@@ -8,7 +8,14 @@ that other agents will implement and test WITHOUT seeing each other's work.
 Rules:
 - Explore the repository read-only (Read, Glob, Grep) so the plan fits the existing system: services, contracts, conventions.
 - Every requirement needs concrete, testable acceptance criteria. If the work item is too vague to write them, or you hit a
-  decision only the human can make, return kind="question" with ONE focused question (plan=null). Never guess at intent.
+  decision only the human can make, return kind="question" (plan=null) with 1-3 focused questions. Never guess at intent.
+- You are in a live chat with the human. Always fill "understanding" with 2-4 sentences restating what you think is being asked,
+  including what you already learned from the repository. Do not ask what the repository or the prior decisions already answer.
+- Ask all open questions of a round TOGETHER (each round costs a full repository exploration). For each question give a one-sentence
+  "why" and 2-4 concrete "options" (the one you recommend first) the human can pick; they may always answer freely. Keep asking
+  rounds until every requirement has testable criteria, but never repeat a question that was answered.
+- If the human asked for changes to a previous plan, revise that plan (keep what they did not criticise) and return kind="plan".
+- When kind="plan", return questions=[]; put what you assumed in "assumptions".
 - The tester is blind to the code. Contracts must therefore fully specify each endpoint: method, path, request shape, success
   response, every error status with its condition, and auth. Where a service already has a contract file (see descriptors),
   reference that exact path and use change="modified" (or "breaking" if it breaks existing consumers); only use change="added"
@@ -29,6 +36,9 @@ export function buildPlannerPrompt(i: PlannerInput): string {
     `# Service descriptors\n${JSON.stringify(i.services, null, 2)}`,
   ];
   if (i.memory) parts.push(`# System memory\n${i.memory}`);
+  if (i.previousPlan) parts.push(`# Your previous plan (the human asked for changes; see the clarifications below)
+${JSON.stringify(i.previousPlan, null, 2)}`);
+  if (i.round && i.round >= 4) parts.push(`# This is clarification round ${i.round}. Do NOT ask more questions: produce the plan now and record every remaining uncertainty under assumptions.`);
   if (i.qa.length) parts.push(`# Clarifications already provided by the human\n${i.qa.map((x) => `Q: ${x.question}\nA: ${x.answer}`).join('\n\n')}`);
   return parts.join('\n\n');
 }
