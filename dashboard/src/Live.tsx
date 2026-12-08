@@ -40,6 +40,7 @@ export function Live({ onOpen }: { onOpen: (id: string) => void }) {
         </ul>
       )}
       <h3>Recently finished</h3>
+      {recent.length === 0 && <p className="muted">Nothing finished yet.</p>}
       {recent.map((r) => (
         <RunCard key={r.id} run={r} onOpen={() => onOpen(r.id)} />
       ))}

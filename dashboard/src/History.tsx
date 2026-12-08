@@ -16,7 +16,7 @@ export function History({ onOpen }: { onOpen: (id: string) => void }) {
           <Tile label="Total cost" value={usd(s.totalCostUsd)} />
           <Tile label="Runs" value={String(s.runs)} />
           <Tile label="Escalations" value={String(s.escalations)} />
-          <Tile label="Loop rounds" value={Object.entries(s.loopRounds).map(([k, v]) => `${k} ${v}`).join(' · ') || '—'} />
+          <Tile label="Loop rounds" small value={Object.entries(s.loopRounds).map(([k, v]) => `${k} ${v}`).join(' · ') || '—'} />
         </div>
       )}
       <div className="cols">
@@ -57,11 +57,11 @@ export function History({ onOpen }: { onOpen: (id: string) => void }) {
   )
 }
 
-function Tile({ label, value }: { label: string; value: string }) {
+function Tile({ label, value, small }: { label: string; value: string; small?: boolean }) {
   return (
     <div className="tile">
       <div className="muted small">{label}</div>
-      <div className="big">{value}</div>
+      <div className={small ? 'big sm' : 'big'}>{value}</div>
     </div>
   )
 }
