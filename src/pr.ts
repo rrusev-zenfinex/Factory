@@ -16,7 +16,7 @@ export interface PrService {
   /** Wait for required checks. No checks configured counts as passing. */
   checks(i: { ws: Workspace; ref: string }): Promise<{ ok: boolean; failures: Failure[] }>;
   /** Merge if branch protection allows; otherwise report why not. */
-  merge(i: { ws: Workspace; ref: string }): Promise<{ merged: boolean; reason?: string }>;
+  merge(i: { ws: Workspace; ref: string; manual?: boolean }): Promise<{ merged: boolean; reason?: string }>;
   changedFiles(i: { ws: Workspace; ref: string }): string[];
 }
 
@@ -50,8 +50,17 @@ export class DryRunPrService implements PrService {
   async checks(_i: { ws: Workspace; ref: string }): Promise<{ ok: boolean; failures: Failure[] }> {
     return { ok: true, failures: [] };
   }
-  async merge(_i: { ws: Workspace; ref: string }): Promise<{ merged: boolean; reason?: string }> {
-    return { merged: false, reason: 'dry-run: merge not performed' };
+  async merge({ ws, manual }: { ws: Workspace; ref: string; manual?: boolean }): Promise<{ merged: boolean; reason?: string }> {
+    if (!manual) return { merged: false, reason: 'dry-run: merge not performed' };
+    // A human clicked "Merge now": merge the factory branch into the target's current branch, locally only (nothing is pushed).
+    try {
+      if (git(ws.target, 'rev-parse', '--abbrev-ref', 'HEAD') !== ws.baseBranch) return { merged: false, reason: `target repo is no longer on ${ws.baseBranch}; check it out and retry` };
+      git(ws.target, 'merge', '--no-ff', '-m', `Merge ${ws.branch} (factory)`, ws.branch);
+      return { merged: true };
+    } catch (e) {
+      try { git(ws.target, 'merge', '--abort'); } catch { /* nothing to abort */ }
+      return { merged: false, reason: `local merge failed: ${String((e as { stderr?: unknown }).stderr ?? (e as Error).message).slice(0, 400)}` };
+    }
   }
   changedFiles({ ws }: { ws: Workspace; ref?: string }): string[] {
     return git(ws.a, 'diff', '--name-only', `${ws.base}...HEAD`).split(/\r?\n/).filter(Boolean);
@@ -128,7 +137,7 @@ export class GhPrService extends DryRunPrService {
     }
   }
 
-  override async merge({ ws, ref }: { ws: Workspace; ref: string }): Promise<{ merged: boolean; reason?: string }> {
+  override async merge({ ws, ref }: { ws: Workspace; ref: string; manual?: boolean }): Promise<{ merged: boolean; reason?: string }> {
     const state = () => (JSON.parse(gh(ws.target, 'pr', 'view', ref, '--json', 'state')) as { state: string }).state;
     if (state() === 'MERGED') return { merged: true }; // idempotent across a crash/resume
     try {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PromptAdapter } from './adapters.js';
 import type { PlannerResult } from './agents.js';
 import type { PlanBody } from './domain.js';
+import { EnvironmentBlockedError } from './environment.js';
 import { DryRunPrService } from './pr.js';
 import { advance, type Deps } from './runner.js';
 import { createStubAgents, type StubScript } from './stubs.js';
@@ -106,6 +107,27 @@ describe('runner (no LLM calls)', () => {
     expect(done.state).toBe('awaiting_human');
   });
 
+  it('assumptions are put to the human one question each, the plan is not accepted until they are settled, then they become decisions', async () => {
+    const withAssumptions = planResult({ assumptions: ['Notes are deleted permanently', 'No authentication is required'] });
+    const reworded = planResult({ assumptions: ['Deletion of notes is permanent'], decisions: [{ title: 'Existing', rationale: 'r' }] });
+    const { d } = deps({ planner: [withAssumptions, reworded] });
+    const run = await newRun();
+    const first = await advance(run.id, d);
+    expect(first.state).toBe('awaiting_input');
+    expect(store.latestPlan(run.id)).toBeFalsy(); // the plan with assumptions was not accepted
+    const qs = store.questions(run.id).filter((q) => q.kind === 'clarify');
+    expect(qs).toHaveLength(2);
+    expect(qs[0]!.meta).toMatchObject({ assumption: 'Notes are deleted permanently', round: 1 });
+    store.answerQuestion(qs[0]!.id, 'Yes, that is right');
+    store.answerQuestion(qs[1]!.id, 'No, instead: use basic auth');
+    const done = await advance(run.id, d);
+    expect(done.state).toBe('awaiting_human');
+    const p = store.latestPlan(run.id)!;
+    expect(p.assumptions).toEqual([]); // the re-worded, already-confirmed assumption is settled, not asked again
+    expect(p.decisions.map((x) => x.title)).toContain('Deletion of notes is permanent');
+    expect(store.questions(run.id).filter((q) => q.kind === 'clarify')).toHaveLength(2);
+  });
+
   it('reviewPlan stops at the gate even for a low-risk plan; "revise:" re-plans with the feedback and the previous plan', async () => {
     const seen: { qa: number; prev: boolean }[] = [];
     const agents = createStubAgents({ planner: [planResult(), planResult({ summary: 'v2' })] }, { planner: async (i) => {
@@ -153,6 +175,26 @@ describe('runner (no LLM calls)', () => {
     expect(done.state).toBe('escalated');
     expect(done.ctx.escalationReason).toMatch(/plan flaw/);
     expect(agents.calls.filter((c) => c === 'runIntegration')).toHaveLength(1);
+  });
+
+  it('an environment problem (port taken) pauses for a human, counts no failed attempt, and a retry continues', async () => {
+    const { d, agents } = deps({ planner: [planResult()] });
+    const real = agents.runIntegration.bind(agents);
+    let calls = 0;
+    d.agents.runIntegration = async (i) => {
+      if (calls++ === 0) throw new EnvironmentBlockedError('port 5001 is already in use');
+      return real(i);
+    };
+    const run = await newRun();
+    const paused = await advance(run.id, d);
+    expect(paused.state).toBe('integration');
+    expect(paused.status).toBe('paused');
+    expect(paused.ctx.blocked).toMatch(/port 5001/);
+    expect(paused.ctx.counters.integration).toBe(0);
+    const done = await advance(run.id, d); // the human clicked Retry
+    expect(done.state).toBe('awaiting_human');
+    expect(done.ctx.blocked).toBeUndefined();
+    expect(done.ctx.counters.integration).toBe(0);
   });
 
   it('a crash mid-stage resumes from the persisted checkpoint (new Store instance = restart)', async () => {

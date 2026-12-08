@@ -33,6 +33,14 @@ describe('tool policy: roles', () => {
     expect(decide('Bash', { command: 'ls' }, reviewer).behavior).toBe('deny');
     expect(decide('Read', { file_path: 'services/notes-api/Program.cs' }, reviewer).behavior).toBe('allow');
   });
+  it('PowerShell (Windows without Git Bash) gets the same allowlist plus a ban on sub-expressions', () => {
+    expect(decide('PowerShell', { command: 'dotnet test services/notes-api.tests' }, implementer).behavior).toBe('allow');
+    expect(decide('PowerShell', { command: 'npm --prefix services/notes-web test' }, implementer).behavior).toBe('allow');
+    expect(decide('PowerShell', { command: 'dotnet test services/notes-api.tests --filter (calc)' }, implementer).behavior).toBe('deny');
+    expect(decide('PowerShell', { command: 'dotnet test services/notes-api.tests; whoami' }, implementer).behavior).toBe('deny');
+    expect(decide('PowerShell', { command: 'Remove-Item x' }, implementer).behavior).toBe('deny');
+    expect(decide('PowerShell', { command: 'dotnet test services/notes-api.tests' }, reviewer).behavior).toBe('deny');
+  });
   it('implementer may only run the descriptor commands, never chain or traverse, and never touch .git', () => {
     expect(decide('Bash', { command: 'dotnet test services/notes-api.tests' }, implementer).behavior).toBe('allow');
     expect(decide('Bash', { command: 'dotnet test services/notes-api.tests --filter Remove' }, implementer).behavior).toBe('allow');

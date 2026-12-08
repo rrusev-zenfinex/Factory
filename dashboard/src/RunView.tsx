@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, getToken, type LogLine, type PlanView } from './api'
 import { Chat } from './Chat'
+import { DiffView } from './DiffView'
+import { Messages } from './MessageView'
 import { usePoll, usd, when } from './hooks'
 
 const TERMINAL = new Set(['merged', 'awaiting_human', 'escalated', 'failed'])
@@ -8,7 +10,7 @@ type Pane = 'chat' | 'overview' | 'log' | 'messages' | 'diff' | 'screens'
 const PLANNING = new Set(['planning', 'awaiting_input', 'awaiting_plan_gate'])
 
 /** Everything about one run: status, controls, plan, timeline, live log, agent messages, diff, screenshots. */
-export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
+export function RunView({ id, onBack, onApproved }: { id: string; onBack?: () => void; onApproved?: () => void }) {
   const d = usePoll(() => api.run(id), 2000)
   const [pane, setPane] = useState<Pane>('overview')
   const [picked, setPicked] = useState(false)
@@ -51,10 +53,20 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
         {run.ctx.prRef && <> · PR {run.ctx.prRef.startsWith('http') ? <a href={run.ctx.prRef} target="_blank" rel="noreferrer">{run.ctx.prRef}</a> : run.ctx.prRef}</>}
       </div>
       {run.escalationReason && <p className="error">Escalated: {run.escalationReason}</p>}
+      {run.ctx.blocked && run.status === 'paused' && (
+        <div className="card" style={{ borderColor: 'var(--warn, #f0b95a)' }}>
+          <strong className="warn-text">Action needed: the {run.state} stage could not run because of the environment</strong>
+          <p className="small muted">This is not a code failure and was not counted as a failed attempt. Fix it, then retry.</p>
+          <pre className="question">{run.ctx.blocked}</pre>
+          <button className="primary" onClick={() => act('Retry', () => api.resume(id))}>Retry</button>
+        </div>
+      )}
       {open.length > 0 && <p className="warn-text">Waiting for you: {open.length} open question(s). {PLANNING.has(run.state) ? <a href="#" onClick={(e) => { e.preventDefault(); setPicked(true); setPane('chat') }}>Answer in the planning chat</a> : 'Answer in the Inbox.'}</p>}
 
       <div className="row" style={{ margin: '.5rem 0' }}>
-        {!terminal && run.status !== 'running' && <button className="primary" onClick={() => act('Resume', () => api.resume(id))}>Resume</button>}
+        {!terminal && run.status !== 'running' && <button className="primary" onClick={() => act('Resume', () => api.resume(id))}>{run.ctx.blocked ? 'Retry' : 'Resume'}</button>}
+        {run.state === 'awaiting_human' && run.ctx.prRef && <button className="primary" onClick={() => confirm(run.ctx.prRef!.startsWith('http') ? 'Retry merging the PR on GitHub?' : 'Merge the factory branch into the target repo locally (nothing is pushed)?') && act('Merge', () => api.merge(id))}>Merge now</button>}
+        {run.options && !run.options.createPr && !['merged', 'escalated', 'failed'].includes(run.state) && run.status !== 'running' && <button className="primary" title="Open a real PR, then review, CI and merge as a normal run" onClick={() => confirm('Continue this dry run as a real run? The branch will be pushed, a real PR opened, then reviewed, checked by CI and merged as usual.') && act('Continue as real run', () => api.continueReal(id))}>Continue as real run</button>}
         {!terminal && <button className="danger" onClick={() => confirm('Cancel this run?') && act('Cancel', () => api.cancel(id))}>Cancel run</button>}
         {run.ctx.prRef?.startsWith('http') && <button onClick={() => act('Post-merge check', () => api.postmerge(id))}>Check CI on merge commit</button>}
         <input placeholder="Guidance for a fresh attempt (optional)" value={guidance} onChange={(e) => setGuidance(e.target.value)} style={{ maxWidth: 360 }} />
@@ -65,7 +77,7 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
       <nav className="subtabs">
         {panes.map(([k, label]) => <button key={k} className={pane === k ? 'tab active' : 'tab'} onClick={() => { setPicked(true); setPane(k) }}>{label}</button>)}
       </nav>
-      {pane === 'chat' && <Chat id={id} data={d.data} reload={d.reload} />}
+      {pane === 'chat' && <Chat id={id} data={d.data} reload={d.reload} onApproved={onApproved} />}
       {pane === 'overview' && (
         <>
           <div className="muted small">loop rounds — {Object.entries(run.counters).map(([k, v]) => `${k}: ${v}`).join(' · ')} · UI {run.uiAffected ? 'affected' : 'not affected'}</div>
@@ -87,12 +99,7 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
         </>
       )}
       {pane === 'log' && <Log id={id} live={!terminal} />}
-      {pane === 'messages' && messages.map((m) => (
-        <details key={m.id}>
-          <summary>{m.role} {m.direction} {m.costUsd ? `· ${usd(m.costUsd)}` : ''} <span className="muted small">{when(m.at)}</span></summary>
-          <pre>{m.content}</pre>
-        </details>
-      ))}
+      {pane === 'messages' && <Messages messages={messages} />}
       {pane === 'diff' && <Diff id={id} />}
       {pane === 'screens' && <Screens id={id} />}
     </div>
@@ -146,11 +153,7 @@ function Diff({ id }: { id: string }) {
   if (d.error) return <p className="error">{d.error}</p>
   if (!d.data) return <p className="muted">Loading…</p>
   if (d.data.diff === null) return <p className="muted">{d.data.note ?? 'No diff available.'}</p>
-  return (
-    <pre className="diff">
-      {d.data.diff.split('\n').map((l, i) => <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : ''}>{l || ' '}</div>)}
-    </pre>
-  )
+  return <DiffView diff={d.data.diff} />
 }
 
 function Screens({ id }: { id: string }) {

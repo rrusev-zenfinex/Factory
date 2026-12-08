@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type LogLine, type Question, type RunDetail } from './api'
 import { PlanCard } from './RunView'
 
 /** The planning conversation: your request, the planner's questions (with suggested answers), your answers, and the plan to review. */
-export function Chat({ id, data, reload }: { id: string; data: RunDetail; reload: () => void }) {
+export function Chat({ id, data, reload, onApproved }: { id: string; data: RunDetail; reload: () => void; onApproved?: () => void }) {
   const { run, questions, plans, transitions } = data
   const clarify = questions.filter((q) => q.kind === 'clarify')
   const gate = questions.filter((q) => q.kind === 'gate')
@@ -32,7 +32,7 @@ export function Chat({ id, data, reload }: { id: string; data: RunDetail; reload
         <div key={round}>
           <Bubble who="planner" label={`Planner · round ${round}`}>
             {qs[0]?.meta?.understanding && <p className="understanding">{qs[0].meta.understanding}</p>}
-            {qs.map((q) => <QuestionBlock key={q.id} q={q} />)}
+            {qs.filter((q) => q.answer !== null).map((q) => <QuestionBlock key={q.id} q={q} />)}{qs.some((q) => q.answer === null) && <p className="muted small">{qs.filter((q) => q.answer === null).length} more question(s) to go, asked one at a time below.</p>}
           </Bubble>
           {qs.some((q) => q.answer !== null) && (
             <Bubble who="you" label="Your answers">
@@ -42,7 +42,7 @@ export function Chat({ id, data, reload }: { id: string; data: RunDetail; reload
         </div>
       ))}
 
-      {openClarify.length > 0 && <Answers questions={openClarify} onDone={reload} />}
+      {openClarify.length > 0 && <Answers questions={openClarify} all={clarify} onDone={reload} />}
 
       {plans.map((p, i) => {
         const fb = feedback[i - 1] // feedback that produced this version
@@ -55,7 +55,7 @@ export function Chat({ id, data, reload }: { id: string; data: RunDetail; reload
           </div>
         )
       })}
-      {openGate && <GateActions q={openGate} onDone={reload} />}
+      {openGate && <GateActions q={openGate} onDone={reload} onApproved={onApproved} />}
 
       {thinking && <Thinking id={id} first={started} />}
       {!thinking && !openClarify.length && !openGate && ['planning', 'awaiting_input', 'awaiting_plan_gate'].includes(run.state) && (
@@ -86,49 +86,58 @@ function QuestionBlock({ q }: { q: Question }) {
   )
 }
 
-/** One form for every open question of the round; suggested answers are one-click chips, free text always works. */
-function Answers({ questions, onDone }: { questions: Question[]; onDone: () => void }) {
-  const [draft, setDraft] = useState<Record<number, string>>({})
+/** One question at a time: suggested answers are one-click chips, free text always works. The planner continues once the last one is answered. */
+function Answers({ questions, all, onDone }: { questions: Question[]; all: Question[]; onDone: () => void }) {
+  const q = questions[0]!
+  const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const ready = questions.every((q) => (draft[q.id] ?? '').trim())
+  const box = useRef<HTMLTextAreaElement>(null)
+  const round = q.meta?.round ?? 0
+  const inRound = all.filter((x) => (x.meta?.round ?? 0) === round)
+  const position = inRound.findIndex((x) => x.id === q.id) + 1
+  const isAssumption = !!q.meta?.assumption
+  const answer = draft.trim()
+  // "No, instead: " alone is not an answer yet.
+  const ready = answer.length > 0 && !/^no, instead:$/i.test(answer)
+
+  useEffect(() => { setDraft(''); setErr(null) }, [q.id])
 
   async function send() {
     setBusy(true)
     try {
-      for (const q of questions) await api.answerQuestion(q.id, { answer: draft[q.id]!.trim() })
-      setDraft({})
+      await api.answerQuestion(q.id, { answer })
       setErr(null)
-      onDone()
     } catch (e) {
       setErr((e as Error).message)
-      onDone()
     } finally {
       setBusy(false)
+      onDone()
     }
   }
 
   return (
     <div className="bubble you reply">
-      <div className="who">Your answers</div>
-      {questions.map((q, i) => (
-        <div key={q.id} className="qblock">
-          <div className="muted small">{i + 1}. {q.question}</div>
-          <div className="chips">
-            {(q.meta?.options ?? []).map((o, j) => (
-              <button key={o} className={`chip ${draft[q.id] === o ? 'on' : ''}`} onClick={() => setDraft({ ...draft, [q.id]: o })}>{j === 0 && <em>recommended · </em>}{o}</button>
-            ))}
-          </div>
-          <textarea rows={2} placeholder="Pick a suggestion or write your own answer…" value={draft[q.id] ?? ''} onChange={(e) => setDraft({ ...draft, [q.id]: e.target.value })} />
+      <div className="who">
+        {isAssumption ? 'Assumption to confirm' : 'Your answer'}
+        <span className="muted small"> · question {position || 1} of {inRound.length || 1}{questions.length > 1 ? ` · ${questions.length - 1} more after this` : ' · the planner continues after this one'}</span>
+      </div>
+      <div className="qblock">
+        <div className="qtext pre-wrap">{q.question}</div>
+        {q.meta?.why && <div className="muted small">{q.meta.why}</div>}
+        <div className="chips">
+          {(q.meta?.options ?? []).map((o, j) => (
+            <button key={o} type="button" className={`chip ${draft === o ? 'on' : ''}`} onClick={() => { setDraft(o); if (o.endsWith(': ')) setTimeout(() => box.current?.focus(), 0) }}>{j === 0 && !isAssumption && <em>recommended · </em>}{o}</button>
+          ))}
         </div>
-      ))}
+        <textarea ref={box} rows={2} placeholder="Pick a suggestion or write your own answer…" value={draft} onChange={(e) => setDraft(e.target.value)} />
+      </div>
       {err && <p className="error">{err}</p>}
-      <button className="primary" disabled={!ready || busy} onClick={send}>Send answer{questions.length > 1 ? 's' : ''}</button>
+      <button className="primary" disabled={!ready || busy} onClick={send}>{questions.length > 1 ? 'Send and next question' : 'Send answer'}</button>
     </div>
   )
 }
-
-function GateActions({ q, onDone }: { q: Question; onDone: () => void }) {
+function GateActions({ q, onDone, onApproved }: { q: Question; onDone: () => void; onApproved?: () => void }) {
   const [changes, setChanges] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -138,6 +147,7 @@ function GateActions({ q, onDone }: { q: Question; onDone: () => void }) {
       await api.answerQuestion(q.id, { action, answer: action === 'revise' ? changes : undefined })
       setChanges('')
       setErr(null)
+      if (action === 'approve') onApproved?.() // building starts: take the human to the live runs
     } catch (e) {
       setErr((e as Error).message)
     } finally {

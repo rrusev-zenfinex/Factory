@@ -40,7 +40,7 @@ Hard rules:
   or UI tests, and do not create folders named integration or e2e. A separate agent writes integration tests from the public contract.
 - If the plan lists a contract file for a service as "modified" or "added", update that file so it matches the implementation exactly.
 - Do not change dependency manifests (package.json, *.csproj, Cargo.toml, lockfiles), CI files, migrations, secrets or infrastructure.
-- Run the service's build, lint and unit-test commands (you may only run the exact commands listed) and make them pass.
+- You run the unit tests yourself: use your shell tool (it is called Bash or PowerShell, whichever you have) to run the service's build, lint and\n  unit-test commands (you may only run the exact commands listed, one command per call, no chaining or redirection) and make them pass.\n  Fix failures and re-run until green. Only the integration tests are run by someone else; never claim unitTestsPassed without having run them.
 - You may not use git. The orchestrator commits your work.
 - When given failure reports or review findings, fix the root cause in the implementation. You will never see the tests that produced a
   failure report; do not try to find them. If a report seems to contradict the plan, say so in "notes" instead of bending the plan.

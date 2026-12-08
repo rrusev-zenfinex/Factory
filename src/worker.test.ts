@@ -107,6 +107,35 @@ describe('worker', () => {
     expect(worker.resume('nope').ok).toBe(false);
   });
 });
+describe('continue a dry run as a real run', () => {
+  async function finishedDryRun() {
+    queue.enqueue({ adapter: 'prompt', ref: 'Add DELETE', target: settings.resolveTarget('tgt')!, options: { createPr: false } });
+    await worker.tick();
+    return store.listRuns()[0]!;
+  }
+
+  it('refuses without an origin remote, then flips to a real run, clears the dry-run PR and goes back to pr_open', async () => {
+    const run = await finishedDryRun();
+    expect(run.state).toBe('awaiting_human');
+    expect(run.ctx.prRef).toMatch(/^dry-run:/);
+    expect(worker.continueReal(run.id).ok).toBe(false); // no origin remote in the test repo
+    git(run.target, 'remote', 'add', 'origin', 'https://example.invalid/x.git');
+    const r = worker.continueReal(run.id);
+    expect(r.ok).toBe(true);
+    while (worker.status().running || worker.status().active) await new Promise((res) => setTimeout(res, 20)); // let the woken worker finish before the store closes
+    const after = store.getRun(run.id)!;
+    expect(after.options.createPr).toBe(true);
+    expect(store.transitions(run.id).some((t) => t.event === 'continue_real' && t.from === 'awaiting_human' && t.to === 'pr_open')).toBe(true);
+    expect(worker.continueReal(run.id).ok).toBe(false); // already real
+  });
+
+  it('refuses merged runs', async () => {
+    const run = await finishedDryRun();
+    store.recordTransition(run.id, 'awaiting_human', 'merged', { type: 'merged' }, run.ctx);
+    expect(worker.continueReal(run.id).message).toMatch(/already merged locally/);
+  });
+});
+
 describe('role skills', () => {
   it('stores skills and renders enabled ones per role only', () => {
     settings.setSkills([

@@ -16,6 +16,8 @@ export interface RunRow {
   options: RunOptions;
   /** A human asked to cancel; the runner honours it at the next stage boundary. */
   cancelRequested: boolean;
+  /** Hidden from the Live view by a human; still listed in History. */
+  dismissed: boolean;
   costUsd: number;
   createdAt: string;
   updatedAt: string;
@@ -29,6 +31,8 @@ export interface QuestionMeta {
   round?: number;
   /** The planner's understanding at the time it asked. */
   understanding?: string;
+  /** Set when this question confirms one of the planner's assumptions with the human. */
+  assumption?: string;
 }
 
 export interface QuestionRow {
@@ -78,6 +82,7 @@ export class Store {
     const cols = (this.db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes('options')) this.db.exec("ALTER TABLE runs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'");
     if (!cols.includes('cancel_requested')) this.db.exec('ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('dismissed')) this.db.exec('ALTER TABLE runs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0');
     const qcols = (this.db.prepare('PRAGMA table_info(pending_questions)').all() as { name: string }[]).map((c) => c.name);
     if (!qcols.includes('meta')) this.db.exec('ALTER TABLE pending_questions ADD COLUMN meta TEXT');
   }
@@ -111,6 +116,19 @@ export class Store {
 
   requestCancel(id: string): void {
     this.db.prepare('UPDATE runs SET cancel_requested = 1, updated_at = ? WHERE id = ?').run(now(), id);
+  }
+
+  /** Update the run context without a state transition (used for the environment-blocked marker). */
+  setCtx(id: string, ctx: RunCtx): void {
+    this.db.prepare('UPDATE runs SET ctx = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(ctx), now(), id);
+  }
+
+  setOptions(id: string, options: RunOptions): void {
+    this.db.prepare('UPDATE runs SET options = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(options), now(), id);
+  }
+
+  setDismissed(id: string, dismissed: boolean): void {
+    this.db.prepare('UPDATE runs SET dismissed = ? WHERE id = ?').run(dismissed ? 1 : 0, id);
   }
 
   addLog(runId: string, line: string): void {
@@ -235,6 +253,7 @@ function toRun(r: Record<string, unknown>): RunRow {
     ctx: JSON.parse(r.ctx as string),
     options: RunOptionsSchema.parse(JSON.parse((r.options as string) || '{}')),
     cancelRequested: Boolean(r.cancel_requested),
+    dismissed: Boolean(r.dismissed),
     costUsd: r.cost_usd as number,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,

@@ -2,6 +2,7 @@ import type { Agents, Workspace } from './agents.js';
 import { slices } from './agents.js';
 import { DEFAULT_GATE_RULES, evaluateGates, type GateRules } from './gates.js';
 import { DEFAULT_CAPS, TERMINAL_STATES, transition, type Caps, type Event, type RunState } from './machine.js';
+import { EnvironmentBlockedError } from './environment.js';
 import type { Memory } from './memory.js';
 import type { Notifier } from './notify.js';
 import type { PrService } from './pr.js';
@@ -32,7 +33,8 @@ export interface Deps {
   log?: (msg: string) => void;
 }
 
-type Outcome = Event | { pause: true };
+/** `blocked`: the stage could not run because of the environment; a human fixes it and clicks Retry (no failed attempt is counted). */
+type Outcome = Event | { pause: true; blocked?: string };
 
 export async function advance(runId: string, deps: Deps): Promise<RunRow> {
   const { store } = deps;
@@ -56,6 +58,11 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
     if (!run) throw new Error(`Unknown run ${runId}`);
     if (TERMINAL_STATES.has(run.state)) return finish(run);
     store.setStatus(runId, 'running');
+    if (run.ctx.blocked) {
+      // A retry after the human fixed the environment: clear the marker and run the stage again.
+      run.ctx = { ...run.ctx, blocked: undefined };
+      store.setCtx(runId, run.ctx);
+    }
     log(`[${run.id}] state=${run.state}`);
 
     let outcome: Outcome;
@@ -63,7 +70,9 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
       // A cancel request wins over everything, including a run that is parked waiting for a human.
       outcome = run.cancelRequested ? { type: 'abort', reason: 'cancelled by a human' } : (await budgetCheck(run, deps)) ?? (await handlers[run.state]!(run, deps));
     } catch (e) {
-      if (e instanceof FatalRunError) {
+      if (e instanceof EnvironmentBlockedError) {
+        outcome = { pause: true, blocked: e.message };
+      } else if (e instanceof FatalRunError) {
         log(`[${run.id}] fatal: ${e.message.split('\n')[0]}`);
         outcome = { type: 'error', message: e.message };
       } else {
@@ -72,6 +81,14 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
         store.setStatus(runId, 'paused');
         throw e;
       }
+    }
+
+    if ('pause' in outcome && outcome.blocked) {
+      store.setCtx(runId, { ...run.ctx, blocked: outcome.blocked });
+      store.setStatus(runId, 'paused');
+      log(`[${run.id}] blocked in ${run.state} by the environment (not counted as a failed attempt): ${outcome.blocked.split('\n')[0]}`);
+      await deps.notifier?.notify({ runId, kind: 'input_needed', title: `Action needed: ${run.workItem.title}`, text: `${outcome.blocked.slice(0, 1400)}\n\nFix it, then click Retry on the run.` });
+      return store.getRun(runId)!;
     }
 
     if ('pause' in outcome) {
@@ -133,6 +150,19 @@ function workspace(run: RunRow, deps: Deps, p: Plan): Workspace {
   return ws;
 }
 
+export const ASSUMPTION_YES = 'Yes, that is right';
+export const ASSUMPTION_NO = 'No, instead: ';
+
+/** Loose match (word overlap) so a re-worded assumption still counts as the one already discussed. */
+export function sameAssumption(a: string, b: string): boolean {
+  const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2).map((w) => w.slice(0, 5))); // 5-letter stems: delete/deleted/deletion match
+  const x = words(a), y = words(b);
+  if (!x.size || !y.size) return a.trim().toLowerCase() === b.trim().toLowerCase();
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / (x.size + y.size - both) >= 0.6;
+}
+
 const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> = {
   async planning(run, { store, agents, gateRules, memory }) {
     const qa = store.answeredQuestions(run.id, 'clarify').map((q) => ({ question: q.question, answer: q.answer! }));
@@ -149,6 +179,31 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
     const version = (store.latestPlan(run.id)?.planVersion ?? 0) + 1;
     const parsed = PlanSchema.safeParse({ ...result.output.plan, planVersion: version, workItemId: run.workItem.id });
     if (!parsed.success) throw new FatalRunError(`Planner produced an invalid plan: ${parsed.error.message}`);
+
+    // Every assumption is discussed with the human before a plan is accepted: each becomes a question (shown one by one in the
+    // dashboard) and the planner runs again with the answers. Assumptions the human already confirmed are settled as decisions.
+    const asked = store.questions(run.id).filter((q) => q.kind === 'clarify' && q.meta?.assumption);
+    const unsettled: string[] = [];
+    const settled: string[] = [];
+    for (const a of parsed.data.assumptions) {
+      const prior = asked.filter((q) => sameAssumption(q.meta!.assumption!, a));
+      const confirmed = prior.some((q) => q.answer !== null && /^yes\b/i.test(q.answer.trim()));
+      (confirmed || prior.length >= 3 ? settled : unsettled).push(a); // asked 3 times already: stop looping on a stubborn wording
+    }
+    if (unsettled.length) {
+      for (const a of unsettled) {
+        store.addQuestion(run.id, 'clarify', `I would assume: ${a}\n\nIs that right?`, {
+          options: [ASSUMPTION_YES, ASSUMPTION_NO],
+          why: 'You asked for every assumption to be discussed with you instead of guessed.',
+          round,
+          understanding: result.output.understanding,
+          assumption: a,
+        });
+      }
+      return { type: 'question' };
+    }
+    parsed.data.assumptions = [];
+    parsed.data.decisions = [...parsed.data.decisions, ...settled.map((a) => ({ title: a.slice(0, 160), rationale: 'Assumed by the planner, confirmed by the human during planning.' }))];
     store.savePlan(run.id, parsed.data);
     return { type: 'plan_ready', uiAffected: parsed.data.uiAffected, gateReasons: gateReasonsFor(run, parsed.data, gateRules) };
   },
@@ -261,7 +316,7 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
     const ws = workspace(run, deps, p);
     const ref = run.ctx.prRef!;
     const files = deps.pr.changedFiles({ ws, ref }); // read before merging: the branch may be deleted afterwards
-    const res = await deps.pr.merge({ ws, ref });
+    const res = await deps.pr.merge({ ws, ref, manual: run.ctx.manualMerge });
     if (!res.merged) return { type: 'merge_blocked', reason: res.reason ?? 'merge blocked' };
     // Only merged outcomes become memory.
     deps.memory?.recordMerged(run.id, p, files);

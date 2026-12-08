@@ -16,6 +16,8 @@ export interface ToolPolicy {
 }
 
 const BASH_FORBIDDEN = /[;&|<>`$\n\r]|\.\./;
+/** PowerShell also evaluates (...) sub-expressions, {...} script blocks and @(...) / @{...} inside arguments. */
+const POWERSHELL_FORBIDDEN = /[(){}@]/;
 
 export function insideRoot(root: string, p: string): boolean {
   const rel = relative(resolve(root).toLowerCase(), resolve(root, p).toLowerCase());
@@ -46,12 +48,14 @@ export function decide(tool: string, input: Record<string, unknown>, policy: Too
       if (pathArgs.some((p) => /(^|[\\/])\.git([\\/]|$)/i.test(p))) return deny(`${tool}: .git is off limits`);
       return { behavior: 'allow' };
     }
-    case 'Bash': {
+    // On Windows without Git Bash the SDK offers PowerShell instead of Bash; the same allowlist applies to both.
+    case 'Bash':
+    case 'PowerShell': {
       const cmd = typeof input.command === 'string' ? input.command.trim() : '';
-      if (!policy.bashPrefixes.length) return deny('Bash is not available to this role');
-      if (BASH_FORBIDDEN.test(cmd)) return deny('Bash: chaining, redirection, substitution and ".." are not allowed');
+      if (!policy.bashPrefixes.length) return deny(`${tool} is not available to this role`);
+      if (BASH_FORBIDDEN.test(cmd) || (tool === 'PowerShell' && POWERSHELL_FORBIDDEN.test(cmd))) return deny(`${tool}: chaining, redirection, substitution, sub-expressions and ".." are not allowed`);
       if (!policy.bashPrefixes.some((p) => cmd === p || cmd.startsWith(p + ' '))) {
-        return deny(`Bash: only these commands are allowed: ${policy.bashPrefixes.join(' | ')}`);
+        return deny(`${tool}: only these commands are allowed: ${policy.bashPrefixes.join(' | ')}`);
       }
       return { behavior: 'allow' };
     }

@@ -10,11 +10,11 @@ export interface RoleSpec {
 
 export const ROLES = {
   planner: { name: 'planner', model: 'claude-opus-5-5', tools: ['Read', 'Glob', 'Grep'] },
-  implementer: { name: 'implementer', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash'] },
-  tester: { name: 'tester', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash'] },
+  implementer: { name: 'implementer', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'PowerShell'] },
+  tester: { name: 'tester', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'PowerShell'] },
   arbiter: { name: 'arbiter', model: 'claude-opus-5-5', tools: [] },
   reviewer: { name: 'reviewer', model: 'claude-opus-5-5', tools: ['Read', 'Glob', 'Grep'] },
-  uiTester: { name: 'ui-tester', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Bash'] },
+  uiTester: { name: 'ui-tester', model: 'claude-sonnet-5-5', tools: ['Read', 'Write', 'Edit', 'Bash', 'PowerShell'] },
   uxExpert: { name: 'ux-expert', model: 'claude-opus-5-5', tools: ['Read'] },
 } satisfies Record<string, RoleSpec>;
 

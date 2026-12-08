@@ -4,12 +4,19 @@ import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import type { Workspace } from './agents.js';
 import type { Failure, Plan, ServiceDescriptor } from './domain.js';
+import { EnvironmentBlockedError, isEnvironmentalSpawnError } from './environment.js';
 import { loadServices } from './services.js';
 import { git } from './workspace.js';
 
 export function run(cwd: string, cmd: string, timeoutMs = 10 * 60_000): { code: number; out: string } {
   const r = spawnSync(cmd, { cwd, shell: true, encoding: 'utf8', timeout: timeoutMs });
-  return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  // The command could not even start (missing tool, no permission): that is the machine's problem, not the code's.
+  if (isEnvironmentalSpawnError(r.error)) throw new EnvironmentBlockedError(`could not run "${cmd}": ${r.error!.message}`);
+  if ((r.status ?? -1) !== 0 && /is not recognized as (an internal or external command|the name of a cmdlet)|command not found/i.test(out)) {
+    throw new EnvironmentBlockedError(`"${cmd}" cannot run on this machine:\n${out.slice(-600)}`);
+  }
+  return { code: r.status ?? -1, out };
 }
 
 /** Run each service's `install` command once per worktree (fresh worktrees have no node_modules). */

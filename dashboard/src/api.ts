@@ -12,13 +12,15 @@ export interface RunSummary {
   counters: Counters;
   uiAffected: boolean;
   escalationReason: string | null;
+  dismissed?: boolean;
+  blocked?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 export interface Transition { from: string; to: string; event: string; at: string }
 export interface Message { id: number; role: string; direction: string; content: string; tokensIn: number | null; tokensOut: number | null; costUsd: number | null; at: string }
-export interface QuestionMeta { options?: string[]; why?: string; round?: number; understanding?: string }
-export interface Question { id: number; kind: 'clarify' | 'gate' | 'budget'; question: string; answer: string | null; meta: QuestionMeta | null; askedAt: string; answeredAt: string | null }
+export interface QuestionMeta { options?: string[]; why?: string; round?: number; understanding?: string; assumption?: string }
+export interface Question { id: number; kind: 'clarify' | 'gate' | 'budget' | 'environment'; question: string; answer: string | null; meta: QuestionMeta | null; askedAt: string; answeredAt: string | null }
 export interface RunOptions { createPr: boolean; reviewPlan: boolean; stubs: boolean; stopAfter: string | null; budgetUsd: number | null; model: string | null }
 export interface PlanView {
   summary: string
@@ -31,13 +33,13 @@ export interface PlanView {
   assumptions: string[]
 }
 export interface RunDetail {
-  run: RunSummary & { workItem: { description: string; title: string; type: string }; options?: RunOptions; ctx: { prRef?: string } };
+  run: RunSummary & { workItem: { description: string; title: string; type: string }; options?: RunOptions; ctx: { prRef?: string; blocked?: string } };
   transitions: Transition[];
   messages: Message[];
   plans: { version: number; at: string; plan: PlanView }[];
   questions: Question[];
 }
-export interface InboxItem { meta: QuestionMeta | null; questionId: number; runId: string; kind: 'clarify' | 'gate' | 'budget'; question: string; askedAt: string; title: string; state: string }
+export interface InboxItem { meta: QuestionMeta | null; questionId: number; runId: string; kind: 'clarify' | 'gate' | 'budget' | 'environment'; question: string; askedAt: string; title: string; state: string }
 export interface Stats {
   totalCostUsd: number;
   runs: number;
@@ -94,6 +96,9 @@ export const api = {
   resume: (id: string) => req<unknown>('POST', `/api/runs/${id}/resume`),
   cancel: (id: string) => req<unknown>('POST', `/api/runs/${id}/cancel`),
   requeue: (id: string, guidance: string) => req<unknown>('POST', `/api/runs/${id}/requeue`, { guidance }),
+  merge: (id: string) => req<unknown>('POST', `/api/runs/${id}/merge`),
+  dismiss: (id: string) => req<unknown>('POST', `/api/runs/${id}/dismiss`),
+  continueReal: (id: string) => req<{ message: string }>('POST', `/api/runs/${id}/continue-real`),
   postmerge: (id: string) => req<unknown>('POST', `/api/runs/${id}/postmerge`),
   log: (id: string, after = 0) => req<LogLine[]>('GET', `/api/runs/${id}/log?after=${after}`),
   diff: (id: string) => req<{ diff: string | null; note?: string }>('GET', `/api/runs/${id}/diff`),

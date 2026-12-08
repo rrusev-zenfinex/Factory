@@ -38,6 +38,10 @@ export interface RunCtx {
   /** Reviewer / UI findings to address; consumed by the next `building`. */
   pendingFindings: Finding[];
   escalationReason?: string;
+  /** Set when a human clicked "Merge now": a dry-run PR service then merges the branch locally. */
+  manualMerge?: boolean;
+  /** Set while the run is paused because the machine, not the code, stopped a stage (port taken, tool missing, ...). Cleared on retry. */
+  blocked?: string;
 }
 
 export interface Caps {
@@ -71,6 +75,10 @@ export type Event =
   | { type: 'ci_fail'; failures: Failure[] }
   | { type: 'merged' }
   | { type: 'merge_blocked'; reason: string }
+  /** A human asked to retry the merge of a run parked in awaiting_human. */
+  | { type: 'merge_retry' }
+  /** A human turned a dry run into a real one: open the PR now and continue with review, CI and merge. */
+  | { type: 'continue_real' }
   | { type: 'plan_flaw'; reason: string }
   | { type: 'abort'; reason: string }
   | { type: 'error'; message: string };

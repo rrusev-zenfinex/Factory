@@ -11,7 +11,7 @@ export function Inbox({ onChange, onOpen }: { onChange?: () => void; onOpen?: (i
       {inbox.error && <p className="error">{inbox.error}</p>}
       {items.length === 0 && <p className="muted">Nothing waiting for you.</p>}
       {items.map((i) => (
-        <Item key={i.questionId} item={i} onDone={() => { inbox.reload(); onChange?.() }} onOpen={onOpen} />
+        <Item key={i.kind === 'environment' ? 'env-' + i.runId : i.questionId} item={i} onDone={() => { inbox.reload(); onChange?.() }} onOpen={onOpen} />
       ))}
     </section>
   )
@@ -32,6 +32,26 @@ function Item({ item, onDone, onOpen }: { item: InboxItem; onDone: () => void; o
     } finally {
       setBusy(false)
     }
+  }
+
+  if (item.kind === 'environment') {
+    return (
+      <div className="card">
+        <div className="row">
+          <span className="pill warn">action needed</span>
+          <strong>{item.title}</strong>
+          <span className="spacer" />
+          <span className="muted small">{when(item.askedAt)} · run {item.runId} · stage {item.state}</span>{onOpen && <button onClick={() => onOpen(item.runId)}>Open run</button>}
+        </div>
+        <p className="small muted">The {item.state} stage could not run because of the machine, not the code. This did not count as a failed attempt.</p>
+        <pre className="question">{item.question}</pre>
+        <div className="row">
+          <button disabled={busy} className="primary" onClick={async () => { setBusy(true); try { await api.resume(item.runId); setErr(null); onDone() } catch (e) { setErr((e as Error).message) } finally { setBusy(false) } }}>Retry</button>
+          <span className="muted small">Fix the problem first (free the port, install the tool), then retry.</span>
+        </div>
+        {err && <p className="error">{err}</p>}
+      </div>
+    )
   }
 
   return (

@@ -1,3 +1,4 @@
+import { TERMINAL_STATES } from './machine.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -103,6 +104,8 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     counters: r.ctx.counters,
     uiAffected: r.ctx.uiAffected,
     escalationReason: r.ctx.escalationReason ?? null,
+    dismissed: r.dismissed,
+    blocked: r.ctx.blocked ?? null,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   });
@@ -139,6 +142,18 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
   }
 
   function inbox() {
+    return inboxQuestions().concat(inboxBlocked() as never);
+  }
+
+  /** Runs paused because the machine (not the code) stopped a stage: a human fixes the environment and retries. */
+  function inboxBlocked() {
+    return store
+      .listRuns()
+      .filter((r) => r.status === 'paused' && r.ctx.blocked && !r.cancelRequested)
+      .map((r) => ({ questionId: 0, runId: r.id, kind: 'environment', question: r.ctx.blocked!, meta: null, askedAt: r.updatedAt, title: r.workItem.title, state: r.state }));
+  }
+
+  function inboxQuestions() {
     return db
       .prepare(
         `SELECT q.id AS questionId, q.run_id AS runId, q.kind, q.question, q.meta, q.asked_at AS askedAt, r.work_item AS workItem, r.state
@@ -251,7 +266,14 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     }
 
     // run controls
-    if (seg[1] === 'runs' && seg.length === 4 && method === 'POST' && ['resume', 'cancel', 'requeue', 'postmerge'].includes(seg[3]!)) {
+    if (seg[1] === 'runs' && seg[3] === 'dismiss' && seg.length === 4 && method === 'POST') {
+      const run = store.getRun(seg[2]!);
+      if (!run) throw new HttpError(404, 'unknown run');
+      if (!TERMINAL_STATES.has(run.state)) throw new HttpError(409, 'only finished runs can be removed from Live (cancel the run first)');
+      store.setDismissed(run.id, true);
+      return ok({ dismissed: run.id });
+    }
+    if (seg[1] === 'runs' && seg.length === 4 && method === 'POST' && ['resume', 'cancel', 'requeue', 'postmerge', 'merge', 'continue-real'].includes(seg[3]!)) {
       const runId = seg[2]!;
       const run = store.getRun(runId);
       if (!run) throw new HttpError(404, 'unknown run');
@@ -262,7 +284,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
         if (!run.ctx.prRef?.startsWith('http')) throw new HttpError(409, 'run has no real PR');
         return ok(reportPostMergeFailure({ prRef: run.ctx.prRef, runId, title: run.workItem.title, target: run.target, queue }));
       }
-      const r = seg[3] === 'resume' ? c.resume(runId) : seg[3] === 'cancel' ? c.cancel(runId) : c.requeue(runId, (await body(RequeueBody)).guidance);
+      const r = seg[3] === 'resume' ? c.resume(runId) : seg[3] === 'merge' ? c.mergeRun(runId) : seg[3] === 'continue-real' ? c.continueReal(runId) : seg[3] === 'cancel' ? c.cancel(runId) : c.requeue(runId, (await body(RequeueBody)).guidance);
       if (!r.ok) throw new HttpError(409, r.message);
       return ok(r);
     }

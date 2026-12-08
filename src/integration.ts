@@ -4,7 +4,7 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import type { IntegrationOutcome, Workspace } from './agents.js';
 import type { Failure, Plan, ServiceDescriptor } from './domain.js';
-import { FatalRunError } from './sdkAgent.js';
+import { EnvironmentBlockedError, isEnvironmentalSpawnError, looksEnvironmental } from './environment.js';
 import { loadServices } from './services.js';
 
 // ---------- TAP parsing (node --test --test-reporter=tap) ----------
@@ -111,18 +111,23 @@ export async function startService(svc: ServiceDescriptor, cwd: string, startupM
   // If something already answers on the port, our freshly built service could not bind it and the tests would
   // silently hit that stale process (this once produced false 405s from a leftover service of an older run).
   if (await waitForPort(port, 0)) {
-    throw new FatalRunError(`port ${port} is already in use by another process, so ${svc.name} cannot be started for testing. Stop the process holding the port (a leftover service from an earlier run?) and resume the run.`);
+    throw new EnvironmentBlockedError(`port ${port} is already in use by another process, so ${svc.name} cannot be started for testing. Stop the process holding the port (a leftover service from an earlier run?), then click Retry.`);
   }
   const log: string[] = [];
   const proc = spawn(cmd, { cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Test' } });
   proc.stdout?.on('data', (d) => log.push(String(d)));
   proc.stderr?.on('data', (d) => log.push(String(d)));
   let exited = false;
+  let spawnError: Error | undefined;
   proc.once('exit', () => (exited = true));
+  proc.once('error', (e) => { spawnError = e; exited = true });
   const up = await waitForPort(port, startupMs);
   if (!up || exited) {
     killTree(proc);
-    throw new Error(`${svc.name} did not start on port ${port}:\n${log.join('').slice(-1500)}`);
+    const output = log.join('').slice(-1500);
+    // A service that cannot start for machine reasons (port taken, SDK or tool missing) is not a code failure.
+    if (spawnError || looksEnvironmental(output)) throw new EnvironmentBlockedError(`${svc.name} could not start on port ${port} because of the environment:\n${spawnError?.message ?? ''}${output}`);
+    throw new Error(`${svc.name} did not start on port ${port}:\n${output}`);
   }
   return { svc, proc, log, port };
 }
@@ -162,6 +167,7 @@ export async function runIntegration(ws: Workspace, plan: Plan, opts: RunnerOpti
       try {
         started.push(await (opts.start ?? startService)(s, ws.a, opts.startupMs));
       } catch (e) {
+        if (e instanceof EnvironmentBlockedError) throw e; // not a failed attempt: the runner pauses the run for a human
         failures.push({ id: `${s.name}: startup`, request: s.commands.run!, expected: `service listens on port ${s.ports[0]}`, actual: (e as Error).message.slice(0, 800), planRef: '-', cause: 'implementation' });
       }
     }
@@ -180,6 +186,7 @@ export async function runIntegration(ws: Workspace, plan: Plan, opts: RunnerOpti
         env: { ...process.env, BASE_URL: `http://localhost:${started.find((x) => x.svc.name === s.name)!.port}` },
         timeout: 5 * 60_000,
       });
+      if (isEnvironmentalSpawnError(run.error)) throw new EnvironmentBlockedError(`could not launch the integration test runner: ${run.error!.message}`);
       const tap = parseTap(run.stdout);
       if (!tap.passed.length && !tap.failed.length) {
         failures.push({ id: `${s.name}: runner`, request: 'node --test', expected: 'tests executed', actual: (run.stderr || run.stdout || 'no output').slice(0, 800), planRef: '-', cause: 'test' });
