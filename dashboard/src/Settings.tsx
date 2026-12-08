@@ -3,8 +3,6 @@ import { api, type Settings as S, type TargetCheck } from './api'
 import { usePoll } from './hooks'
 
 const TRIGGERS = ['auth', 'breaking_contract', 'cross_service', 'dependencies', 'infra_iam_prod', 'migrations_secrets']
-const ROLES = ['planner', 'implementer', 'tester', 'arbiter', 'reviewer', 'uiTester', 'uxExpert']
-
 export function Settings() {
   const loaded = usePoll(api.settings)
   const doctor = usePoll(api.doctor)
@@ -90,14 +88,8 @@ export function Settings() {
         ))}
       </div>
 
-      <h3>Models per role (blank = built-in default)</h3>
-      <div className="card cols">
-        {ROLES.map((r) => (
-          <label key={r}>{r}
-            <input value={s.models[r] ?? ''} onChange={(e) => set({ models: { ...s.models, [r]: e.target.value } })} />
-          </label>
-        ))}
-      </div>
+      <h3>Models per role</h3>
+      <p className="muted small">Pick the model for each role on the Roles & skills page.</p>
 
       <div className="row" style={{ marginTop: '1rem' }}>
         <button className="primary" onClick={save}>Save settings</button>
