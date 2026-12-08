@@ -302,3 +302,15 @@ A benchmark set of sample work items on the sandbox repo with known expected out
 - Slack channel and message format.
 - Rust test and run specifics (first sandbox example).
 - Vector store choice (SQLite extension vs separate embedded store).
+
+## 17. Implementation status (first version)
+
+All roadmap phases have a first implementation, listed in README.md under "Status". Deviations from this spec so far:
+
+- Implementer slice includes contracts (it must implement them).
+- A loop "round" is one test run; the second failed run escalates (cap 2).
+- Memory retrieval is FTS5 keyword search; vector retrieval is a seam (`Embedder`), not implemented.
+- Integration tests run services as local processes; Docker/testcontainers, a fake OIDC provider and contract-based dependency stubs are not built yet.
+- Reviewer findings are posted as a COMMENT review, not APPROVE/REQUEST_CHANGES, because the factory acts as the user's own GitHub account.
+- Soft budget pauses the run at each multiple of the limit and asks a human to continue (kind `budget` in the approval inbox).
+- UI test failures return to the implementer; there is no separate UI arbiter yet.
