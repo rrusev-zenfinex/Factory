@@ -21,7 +21,7 @@ describe('state machine', () => {
       { type: 'build_done' },
       { type: 'integration_pass' },
       { type: 'gates_pass' },
-      { type: 'pr_created' },
+      { type: 'pr_created', ref: 'pr-1' },
       { type: 'review_approved' },
       { type: 'ci_pass' },
       { type: 'merged' },
@@ -35,7 +35,7 @@ describe('state machine', () => {
       { type: 'build_done' },
       { type: 'integration_pass' },
       { type: 'gates_pass' },
-      { type: 'pr_created' },
+      { type: 'pr_created', ref: 'pr-1' },
       { type: 'review_approved' },
       { type: 'ui_pass' },
     ]);
@@ -76,7 +76,7 @@ describe('state machine', () => {
 
   it('review loops are capped independently of integration loops', () => {
     const f = [{ severity: 'major' as const, text: 'x' }];
-    const { state } = walk('review', [{ type: 'review_changes', findings: f }, { type: 'build_done' }, { type: 'integration_pass' }, { type: 'gates_pass' }, { type: 'pr_created' }, { type: 'review_changes', findings: f }]);
+    const { state } = walk('review', [{ type: 'review_changes', findings: f }, { type: 'build_done' }, { type: 'integration_pass' }, { type: 'gates_pass' }, { type: 'pr_created', ref: 'pr-1' }, { type: 'review_changes', findings: f }]);
     expect(state).toBe('escalated');
   });
 

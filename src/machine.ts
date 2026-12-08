@@ -31,6 +31,8 @@ export interface RunCtx {
   /** Failed rounds so far, per loop. */
   counters: Record<LoopName, number>;
   uiAffected: boolean;
+  /** PR reference (URL or dry-run marker), set when the PR is opened. */
+  prRef?: string;
   /** Failures to fix, classified by the arbiter; consumed by the next `building`. */
   pendingFailures: Failure[];
   /** Reviewer / UI findings to address; consumed by the next `building`. */
@@ -58,7 +60,7 @@ export type Event =
   | { type: 'integration_fail'; failures: Failure[] }
   | { type: 'gates_pass' }
   | { type: 'gates_fail'; failures: Failure[] }
-  | { type: 'pr_created' }
+  | { type: 'pr_created'; ref: string }
   | { type: 'review_approved' }
   | { type: 'review_changes'; findings: Finding[] }
   | { type: 'ui_pass' }
@@ -68,6 +70,7 @@ export type Event =
   | { type: 'merged' }
   | { type: 'merge_blocked'; reason: string }
   | { type: 'plan_flaw'; reason: string }
+  | { type: 'abort'; reason: string }
   | { type: 'error'; message: string };
 
 export function newCtx(): RunCtx {
@@ -103,6 +106,7 @@ export function transition(state: RunState, event: Event, ctx: RunCtx, caps: Cap
 
   // Edges valid from several states.
   if (event.type === 'error') return { state: 'failed', ctx: { ...ctx, escalationReason: event.message } };
+  if (event.type === 'abort') return { state: 'escalated', ctx: { ...ctx, escalationReason: event.reason } };
   if (event.type === 'plan_flaw') {
     if (!PLAN_FLAW_STATES.has(state)) throw invalid(state, event);
     return { state: 'escalated', ctx: { ...ctx, escalationReason: `plan flaw: ${event.reason}` } };
@@ -136,7 +140,7 @@ export function transition(state: RunState, event: Event, ctx: RunCtx, caps: Cap
       if (event.type === 'gates_fail') return loop(ctx, 'gates', caps, { pendingFailures: event.failures });
       break;
     case 'pr_open':
-      if (event.type === 'pr_created') return { state: 'review', ctx };
+      if (event.type === 'pr_created') return { state: 'review', ctx: { ...ctx, prRef: event.ref } };
       break;
     case 'review':
       if (event.type === 'review_approved') return { state: ctx.uiAffected ? 'ui_verify' : 'ci_wait', ctx };

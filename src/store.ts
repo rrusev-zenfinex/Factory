@@ -20,7 +20,7 @@ export interface RunRow {
 export interface QuestionRow {
   id: number;
   runId: string;
-  kind: 'clarify' | 'gate';
+  kind: 'clarify' | 'gate' | 'budget';
   question: string;
   answer: string | null;
 }

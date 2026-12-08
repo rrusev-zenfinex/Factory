@@ -38,11 +38,16 @@ export const slices = {
 // ---------- Workspace handed to agents ----------
 export interface Workspace {
   runId: string;
+  /** The target repository (main checkout). Read-only for agents; used for descriptors and git metadata. */
+  target: string;
   branch: string;
   /** Worktree A: the real checkout; implementer works here. */
   a: string;
   /** Workspace B: empty dir seeded only with the contract slice; the blind tester works here. */
   b: string;
+  /** Branch of the target repo the run was cut from, and the fork-point commit. */
+  baseBranch: string;
+  base: string;
 }
 
 // ---------- Agent interface used by the runner ----------
@@ -53,7 +58,8 @@ export interface PlannerInput {
   services: ServiceDescriptor[];
   /** Previous clarifying Q&A, so a resumed run does not re-ask. */
   qa: { question: string; answer: string }[];
-  /** Planner output is always schema-validated by the caller. */
+  /** Relevant prior decisions from system memory, rendered as text. */
+  memory?: string;
 }
 export interface AgentUsage {
   tokensIn?: number;
@@ -72,6 +78,12 @@ export interface IntegrationOutcome {
   reason?: string;
 }
 
+export interface ReviewResult {
+  findings: Finding[];
+  proposedRules: { stack: string; rule: string }[];
+  usage?: AgentUsage;
+}
+
 export interface Agents {
   planner(i: PlannerInput): Promise<PlannerResult>;
   /** Implements tasks (or fixes `failures` / `findings`) in worktree A. Unit tests only. */
@@ -81,10 +93,11 @@ export interface Agents {
   /** Runs the integration suite against the built implementation. */
   runIntegration(i: { plan: Plan; ws: Workspace }): Promise<IntegrationOutcome>;
   /** Classifies each failure as implementation bug, test bug, or plan flaw. */
-  arbiter(i: { plan: Plan; failures: Failure[] }): Promise<Failure[]>;
-  /** Deterministic gates: build, lint, unit + coverage, scanners, contract diff. */
+  arbiter(i: { plan: Plan; ws: Workspace; failures: Failure[] }): Promise<Failure[]>;
+  /** Deterministic gates: build, lint, unit, audit, contract diff, scope. */
   runChecks(i: { plan: Plan; ws: Workspace }): Promise<{ ok: boolean; failures: Failure[] }>;
-  reviewer(i: { plan: Plan; prompt: string; diff: string }): Promise<Finding[]>;
+  /** Fresh-context review: plan + original prompt + diff only. May propose new per-stack rules. */
+  reviewer(i: { plan: Plan; prompt: string; diff: string; ws: Workspace }): Promise<ReviewResult>;
   uiVerify(i: { plan: Plan; ws: Workspace }): Promise<{ ok: boolean; findings: Finding[] }>;
 }
 

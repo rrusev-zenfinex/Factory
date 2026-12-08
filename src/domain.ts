@@ -102,7 +102,7 @@ export const FailureSchema = z.object({
 });
 export type Failure = z.infer<typeof FailureSchema>;
 
-export type Finding = { severity: 'blocker' | 'major' | 'minor' | 'nit'; text: string };
+export type Finding = { severity: 'blocker' | 'major' | 'minor' | 'nit'; text: string; file?: string | null; line?: number | null };
 
 // ---------- Service descriptor (spec §8) ----------
 export const ServiceDescriptorSchema = z.object({

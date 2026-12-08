@@ -1,30 +1,36 @@
 import type { Agents, Workspace } from './agents.js';
 import { slices } from './agents.js';
-import { evaluateGates, type GateRules, DEFAULT_GATE_RULES } from './gates.js';
+import { DEFAULT_GATE_RULES, evaluateGates, type GateRules } from './gates.js';
 import { DEFAULT_CAPS, TERMINAL_STATES, transition, type Caps, type Event, type RunState } from './machine.js';
+import type { Memory } from './memory.js';
+import type { Notifier } from './notify.js';
 import type { PrService } from './pr.js';
 import { PlanSchema, type Plan } from './domain.js';
 import { renderPlan } from './render.js';
+import { FatalRunError } from './sdkAgent.js';
 import { loadServices } from './services.js';
 import type { RunRow, Store } from './store.js';
-import { git, type WorkspaceManager } from './workspace.js';
+import type { WorkspaceManager } from './workspace.js';
+
+export { FatalRunError };
 
 export interface Deps {
   store: Store;
   agents: Agents;
   workspaces: WorkspaceManager;
   pr: PrService;
+  memory?: Memory;
+  notifier?: Notifier;
   /** Ask the human. Return null when no human is available; the run then pauses and is resumable. */
   ask?: (question: string) => Promise<string | null>;
   caps?: Caps;
   gateRules?: GateRules;
+  /** Cost threshold (USD). Crossing it (and each multiple of it) pauses the run for a human to continue or stop. */
+  softBudgetUsd?: number;
   /** Run this state's handler, record its transition, then stop (status 'stopped'). */
   stopAfter?: RunState;
   log?: (msg: string) => void;
 }
-
-/** Thrown by a handler for failures that make the run unrecoverable (maps to the `failed` state). */
-export class FatalRunError extends Error {}
 
 type Outcome = Event | { pause: true };
 
@@ -33,19 +39,24 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
   const log = deps.log ?? (() => {});
   const caps = deps.caps ?? DEFAULT_CAPS;
 
+  const finish = async (run: RunRow): Promise<RunRow> => {
+    store.setStatus(runId, 'done');
+    const done = store.getRun(runId)!;
+    const kind = ({ merged: 'merged', awaiting_human: 'awaiting_human', escalated: 'escalated', failed: 'failed' } as const)[done.state as 'merged'];
+    if (kind && run.status !== 'done') await deps.notifier?.notify({ runId, kind, title: `${done.workItem.title} → ${done.state}`, text: done.ctx.escalationReason ?? (done.ctx.prRef ?? '') });
+    return done;
+  };
+
   for (;;) {
     const run = store.getRun(runId);
     if (!run) throw new Error(`Unknown run ${runId}`);
-    if (TERMINAL_STATES.has(run.state)) {
-      store.setStatus(runId, 'done');
-      return store.getRun(runId)!;
-    }
+    if (TERMINAL_STATES.has(run.state)) return finish(run);
     store.setStatus(runId, 'running');
     log(`[${run.id}] state=${run.state}`);
 
     let outcome: Outcome;
     try {
-      outcome = await handlers[run.state]!(run, deps);
+      outcome = (await budgetCheck(run, deps)) ?? (await handlers[run.state]!(run, deps));
     } catch (e) {
       if (e instanceof FatalRunError) {
         outcome = { type: 'error', message: e.message };
@@ -58,6 +69,8 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
 
     if ('pause' in outcome) {
       store.setStatus(runId, 'paused');
+      const q = store.openQuestion(runId, 'gate') ?? store.openQuestion(runId, 'clarify') ?? store.openQuestion(runId, 'budget');
+      if (q) await deps.notifier?.notify({ runId, kind: q.kind === 'budget' ? 'budget' : 'input_needed', title: `Input needed: ${run.workItem.title}`, text: q.question.slice(0, 1500) });
       return store.getRun(runId)!;
     }
 
@@ -70,6 +83,28 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
       return store.getRun(runId)!;
     }
   }
+}
+
+/** Soft budget: never aborts silently. At each multiple of the limit, ask a human whether to continue. */
+async function budgetCheck(run: RunRow, deps: Deps): Promise<Outcome | undefined> {
+  const limit = deps.softBudgetUsd;
+  if (!limit || limit <= 0) return undefined;
+  const level = Math.floor(run.costUsd / limit);
+  if (level < 1) return undefined;
+  const prefix = `[budget ${level}] `;
+  const { store } = deps;
+  let q = store.findQuestion(run.id, 'budget', prefix);
+  if (!q) {
+    store.addQuestion(run.id, 'budget', `${prefix}Run cost is $${run.costUsd.toFixed(2)}, past the soft limit of $${(limit * level).toFixed(2)}. Continue? (yes/no)`);
+    q = store.findQuestion(run.id, 'budget', prefix)!;
+  }
+  let answer = q.answer;
+  if (answer === null) {
+    answer = deps.ask ? await deps.ask(q.question) : null;
+    if (answer === null) return { pause: true };
+    store.answerQuestion(q.id, answer);
+  }
+  return /^y(es)?$/i.test(answer.trim()) ? undefined : { type: 'abort', reason: `stopped at the budget limit ($${run.costUsd.toFixed(2)})` };
 }
 
 function plan(run: RunRow, store: Store): Plan {
@@ -85,15 +120,11 @@ function workspace(run: RunRow, deps: Deps, p: Plan): Workspace {
 }
 
 const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> = {
-  async planning(run, { store, agents, gateRules }) {
+  async planning(run, { store, agents, gateRules, memory }) {
     const qa = store.answeredQuestions(run.id, 'clarify').map((q) => ({ question: q.question, answer: q.answer! }));
-    const result = await agents.planner({
-      runId: run.id,
-      target: run.target,
-      workItem: run.workItem,
-      services: loadServices(run.target),
-      qa,
-    });
+    // Re-index from git HEAD so the planner never works from a stale picture of the system.
+    const services = memory ? memory.reindex(run.target).services : loadServices(run.target);
+    const result = await agents.planner({ runId: run.id, target: run.target, workItem: run.workItem, services, qa, memory: memory?.planningContext(run.workItem) });
     store.addMessage(run.id, 'planner', 'out', result.raw ?? JSON.stringify(result.output), result.usage);
 
     if (result.output.kind === 'question') {
@@ -104,11 +135,7 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
     const parsed = PlanSchema.safeParse({ ...result.output.plan, planVersion: version, workItemId: run.workItem.id });
     if (!parsed.success) throw new FatalRunError(`Planner produced an invalid plan: ${parsed.error.message}`);
     store.savePlan(run.id, parsed.data);
-    return {
-      type: 'plan_ready',
-      uiAffected: parsed.data.uiAffected,
-      gateReasons: evaluateGates(parsed.data, gateRules ?? DEFAULT_GATE_RULES),
-    };
+    return { type: 'plan_ready', uiAffected: parsed.data.uiAffected, gateReasons: evaluateGates(parsed.data, gateRules ?? DEFAULT_GATE_RULES) };
   },
 
   async awaiting_input(run, { store, ask }) {
@@ -123,7 +150,7 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
   async awaiting_plan_gate(run, { store, ask, gateRules }) {
     const p = plan(run, store);
     const reasons = evaluateGates(p, gateRules ?? DEFAULT_GATE_RULES);
-    // One gate question per plan version; an answer given out-of-band (`factory answer`) is picked up here.
+    // One gate question per plan version; an answer given out-of-band (`factory answer`, dashboard) is picked up here.
     const prefix = `[plan v${p.planVersion}] `;
     let q = store.findQuestion(run.id, 'gate', prefix);
     if (!q) {
@@ -146,10 +173,9 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
     const first = failures.length === 0 && findings.length === 0;
     const implFailures = failures.filter((f) => f.cause !== 'test');
     const testFailures = failures.filter((f) => f.cause === 'test');
+    // Implementer and blind tester work in parallel, in separate workspaces.
     await Promise.all([
-      first || implFailures.length || findings.length
-        ? deps.agents.implementer({ plan: p, ws, failures: implFailures, findings })
-        : Promise.resolve(),
+      first || implFailures.length || findings.length ? deps.agents.implementer({ plan: p, ws, failures: implFailures, findings }) : Promise.resolve(),
       first || testFailures.length ? deps.agents.tester({ plan: p, ws, corrections: testFailures }) : Promise.resolve(),
     ]);
     return { type: 'build_done' };
@@ -161,7 +187,8 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
     const res = await deps.agents.runIntegration({ plan: p, ws });
     if (res.outcome === 'pass') return { type: 'integration_pass' };
     if (res.outcome === 'plan_flaw') return { type: 'plan_flaw', reason: res.reason ?? 'unspecified' };
-    const classified = await deps.agents.arbiter({ plan: p, failures: res.failures });
+    const classified = await deps.agents.arbiter({ plan: p, ws, failures: res.failures });
+    deps.store.addMessage(run.id, 'arbiter', 'out', JSON.stringify(classified));
     const flaw = classified.find((f) => f.cause === 'plan');
     if (flaw) return { type: 'plan_flaw', reason: `${flaw.id}: ${flaw.actual}` };
     return { type: 'integration_fail', failures: classified };
@@ -170,29 +197,28 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
   async gates(run, deps) {
     const p = plan(run, deps.store);
     const res = await deps.agents.runChecks({ plan: p, ws: workspace(run, deps, p) });
+    if (!res.ok) deps.store.addMessage(run.id, 'checks', 'out', JSON.stringify(res.failures));
     return res.ok ? { type: 'gates_pass' } : { type: 'gates_fail', failures: res.failures };
   },
 
   async pr_open(run, deps) {
     const p = plan(run, deps.store);
     const ws = workspace(run, deps, p);
-    const base = git(run.target, 'rev-parse', '--abbrev-ref', 'HEAD');
-    const ref = await deps.pr.open({ target: run.target, ws, plan: p, workItem: run.workItem, base });
+    // After a review/UI/CI loop the branch already has a PR: new commits simply update it.
+    const ref = run.ctx.prRef ?? (await deps.pr.open({ ws, plan: p, workItem: run.workItem }));
     deps.store.addMessage(run.id, 'orchestrator', 'out', `PR: ${ref}`);
-    return { type: 'pr_created' };
+    return { type: 'pr_created', ref };
   },
 
   async review(run, deps) {
     const p = plan(run, deps.store);
     const ws = workspace(run, deps, p);
-    const base = git(run.target, 'rev-parse', '--abbrev-ref', 'HEAD');
-    // Reviewer sees the plan, the original prompt and the diff. Never the implementer/tester conversation.
-    const findings = await deps.agents.reviewer({
-      plan: slices.reviewer(p),
-      prompt: run.workItem.description,
-      diff: deps.pr.diff({ target: run.target, ws, base }),
-    });
-    const major = findings.filter((f) => f.severity === 'blocker' || f.severity === 'major');
+    // The reviewer sees the plan, the original prompt and the diff. Never the implementer/tester conversation.
+    const res = await deps.agents.reviewer({ plan: slices.reviewer(p), prompt: run.workItem.description, diff: deps.pr.diff({ ws }), ws });
+    deps.store.addMessage(run.id, 'reviewer', 'out', JSON.stringify(res.findings), res.usage);
+    for (const r of res.proposedRules) deps.memory?.proposeConvention(r.stack, r.rule, `review:${run.id}`);
+    const major = res.findings.filter((f) => f.severity === 'blocker' || f.severity === 'major');
+    await deps.pr.postReview({ ws, ref: run.ctx.prRef!, findings: res.findings, approved: major.length === 0 });
     return major.length ? { type: 'review_changes', findings: major } : { type: 'review_approved' };
   },
 
@@ -203,13 +229,21 @@ const handlers: Record<RunState, (run: RunRow, deps: Deps) => Promise<Outcome>> 
   },
 
   async ci_wait(run, deps) {
-    const res = await deps.pr.checks({ prRef: run.id });
+    const p = plan(run, deps.store);
+    const res = await deps.pr.checks({ ws: workspace(run, deps, p), ref: run.ctx.prRef! });
     return res.ok ? { type: 'ci_pass' } : { type: 'ci_fail', failures: res.failures };
   },
 
   async merging(run, deps) {
-    const res = await deps.pr.merge({ prRef: run.id });
-    return res.merged ? { type: 'merged' } : { type: 'merge_blocked', reason: res.reason ?? 'merge blocked' };
+    const p = plan(run, deps.store);
+    const ws = workspace(run, deps, p);
+    const ref = run.ctx.prRef!;
+    const files = deps.pr.changedFiles({ ws, ref }); // read before merging: the branch may be deleted afterwards
+    const res = await deps.pr.merge({ ws, ref });
+    if (!res.merged) return { type: 'merge_blocked', reason: res.reason ?? 'merge blocked' };
+    // Only merged outcomes become memory.
+    deps.memory?.recordMerged(run.id, p, files);
+    return { type: 'merged' };
   },
 
   // Terminal states have no handler work; `advance` returns before calling these.

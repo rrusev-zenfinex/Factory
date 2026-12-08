@@ -81,7 +81,7 @@ export function createStubAgents(script: StubScript = {}, real: Partial<Agents> 
       real.reviewer ??
       (async () => {
         calls.push('reviewer');
-        return next(script.review, []);
+        return { findings: next(script.review, []), proposedRules: [] };
       }),
     uiVerify:
       real.uiVerify ??

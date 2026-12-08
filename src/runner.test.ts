@@ -185,7 +185,7 @@ describe('workspaces', () => {
     const run = await newRun();
     await advance(run.id, d);
     const ws = d.workspaces.create(run.id, target);
-    expect(readdirSync(ws.b).sort()).toEqual(['README.md', 'contract.json']);
+    expect(readdirSync(ws.b).sort()).toEqual(['README.md', 'contract.json', 'helpers.mjs']);
     expect(existsSync(join(ws.b, 'services'))).toBe(false);
     expect(existsSync(join(ws.b, '.git'))).toBe(false);
     const slice = JSON.parse(String(execFileSync('node', ['-e', `process.stdout.write(require('fs').readFileSync(${JSON.stringify(join(ws.b, 'contract.json'))}))`])));
