@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseTap, runIntegration, toFailure } from './integration.js';
+import { parseTap, runIntegration, startService, toFailure } from './integration.js';
 import { TESTER_HELPERS } from './workspace.js';
 import type { Plan, ServiceDescriptor } from './domain.js';
 
@@ -87,3 +87,14 @@ describe('runIntegration', () => {
 });
 
 export type _Unused = ServiceDescriptor;
+
+describe('startService pre-flight', () => {
+  it('refuses to start when the port is already taken by another process', async () => {
+    const blocker = createServer((_, res) => res.end('stale'));
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()));
+    const port = (blocker.address() as { port: number }).port;
+    const svc = { name: 'api', stack: 'dotnet', path: 'api', commands: { run: 'node -e "setTimeout(()=>{},5000)"' }, ports: [port], dependsOn: [], ui: false } as unknown as ServiceDescriptor;
+    await expect(startService(svc, tmpdir(), 2000)).rejects.toThrow(/already in use/);
+    await new Promise((r) => blocker.close(r));
+  });
+});

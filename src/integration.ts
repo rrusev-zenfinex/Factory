@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import type { IntegrationOutcome, Workspace } from './agents.js';
 import type { Failure, Plan, ServiceDescriptor } from './domain.js';
+import { FatalRunError } from './sdkAgent.js';
 import { loadServices } from './services.js';
 
 // ---------- TAP parsing (node --test --test-reporter=tap) ----------
@@ -107,6 +108,11 @@ export async function startService(svc: ServiceDescriptor, cwd: string, startupM
   const cmd = svc.commands.run;
   const port = svc.ports[0];
   if (!cmd || !port) throw new Error(`${svc.name}: descriptor needs commands.run and ports[0] to be started`);
+  // If something already answers on the port, our freshly built service could not bind it and the tests would
+  // silently hit that stale process (this once produced false 405s from a leftover service of an older run).
+  if (await waitForPort(port, 0)) {
+    throw new FatalRunError(`port ${port} is already in use by another process, so ${svc.name} cannot be started for testing. Stop the process holding the port (a leftover service from an earlier run?) and resume the run.`);
+  }
   const log: string[] = [];
   const proc = spawn(cmd, { cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Test' } });
   proc.stdout?.on('data', (d) => log.push(String(d)));

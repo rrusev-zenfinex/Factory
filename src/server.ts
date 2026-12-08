@@ -112,7 +112,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     const messages = db
       .prepare('SELECT id, role, direction, content, tokens_in AS tokensIn, tokens_out AS tokensOut, cost_usd AS costUsd, at FROM agent_messages WHERE run_id = ? ORDER BY id')
       .all(id);
-    return { run: { ...runSummary(run), workItem: run.workItem, ctx: run.ctx }, transitions: store.transitions(id), messages, plans, questions };
+    return { run: { ...runSummary(run), workItem: run.workItem, ctx: run.ctx, options: run.options }, transitions: store.transitions(id), messages, plans, questions };
   }
 
   function stats() {
