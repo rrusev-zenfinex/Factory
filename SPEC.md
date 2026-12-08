@@ -127,7 +127,7 @@ Run states: `intake -> planning -> awaiting_plan_gate? -> building -> integratio
 2. Orchestrator runs the integration suite against the built implementation.
 3. On failure the main agent classifies each failure (implementation bug, test bug, plan flaw) against the plan.
 4. Implementer receives failure reports only: request, expected, actual, plan reference. Tester receives corrections to its tests when the test is wrong.
-5. Maximum 2 rounds, then escalate. A plan flaw escalates immediately.
+5. Maximum 2 rounds, then escalate. A plan flaw escalates immediately. A "round" is one integration test run: the first failed run loops back to the implementer; a second failed run escalates.
 
 ### 5.7 Deterministic gates (run before any LLM review)
 - Build, lint, format (analyzers, clippy, ESLint/Prettier).
