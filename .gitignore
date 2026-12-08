@@ -3,3 +3,5 @@ dist/
 .work/
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
