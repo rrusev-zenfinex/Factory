@@ -17,8 +17,9 @@ export interface RunSummary {
 }
 export interface Transition { from: string; to: string; event: string; at: string }
 export interface Message { id: number; role: string; direction: string; content: string; tokensIn: number | null; tokensOut: number | null; costUsd: number | null; at: string }
-export interface Question { id: number; kind: 'clarify' | 'gate' | 'budget'; question: string; answer: string | null; askedAt: string; answeredAt: string | null }
-export interface RunOptions { createPr: boolean; stubs: boolean; stopAfter: string | null; budgetUsd: number | null; model: string | null }
+export interface QuestionMeta { options?: string[]; why?: string; round?: number; understanding?: string }
+export interface Question { id: number; kind: 'clarify' | 'gate' | 'budget'; question: string; answer: string | null; meta: QuestionMeta | null; askedAt: string; answeredAt: string | null }
+export interface RunOptions { createPr: boolean; reviewPlan: boolean; stubs: boolean; stopAfter: string | null; budgetUsd: number | null; model: string | null }
 export interface PlanView {
   summary: string
   requirements: { id: string; text: string; acceptance: string[] }[]
@@ -36,7 +37,7 @@ export interface RunDetail {
   plans: { version: number; at: string; plan: PlanView }[];
   questions: Question[];
 }
-export interface InboxItem { questionId: number; runId: string; kind: 'clarify' | 'gate' | 'budget'; question: string; askedAt: string; title: string; state: string }
+export interface InboxItem { meta: QuestionMeta | null; questionId: number; runId: string; kind: 'clarify' | 'gate' | 'budget'; question: string; askedAt: string; title: string; state: string }
 export interface Stats {
   totalCostUsd: number;
   runs: number;
@@ -52,7 +53,7 @@ export interface Convention { id: number; stack: string; rule: string; status: '
 export interface Service { name: string; stack: string; path: string; contract?: { kind: string; path?: string }; dependsOn: string[]; ui: boolean }
 export interface Settings {
   targets: { name: string; path: string }[]
-  defaults: { createPr: boolean; budgetUsd: number }
+  defaults: { createPr: boolean; reviewPlan: boolean; budgetUsd: number }
   caps: Record<'integration' | 'gates' | 'review' | 'ui' | 'ci', number>
   gateRules: { requireHumanFor: string[] }
   models: Partial<Record<string, string>>
@@ -86,6 +87,7 @@ export const api = {
   stats: () => req<Stats>('GET', '/api/stats'),
   inbox: () => req<InboxItem[]>('GET', '/api/inbox'),
   answer: (runId: string, answer: string) => req<{ answered: number }>('POST', `/api/runs/${runId}/answer`, { answer }),
+  answerQuestion: (id: number, b: { answer?: string; action?: 'approve' | 'reject' | 'revise' }) => req<{ remaining: number }>('POST', `/api/questions/${id}/answer`, b),
   queue: () => req<QueueItem[]>('GET', '/api/queue'),
   enqueue: (i: { adapter: string; ref: string; target: string; options?: Partial<RunOptions> }) => req<QueueItem>('POST', '/api/queue', i),
   cancelQueued: (id: number) => req<unknown>('POST', `/api/queue/${id}/cancel`),

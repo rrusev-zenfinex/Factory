@@ -193,3 +193,26 @@ figure { margin: 0; }
 .tile { align-self: start; }
 
 .mono { font-family: var(--mono); font-size: .72rem; }
+
+/* ───────── Planning chat ───────── */
+.chat { display: flex; flex-direction: column; gap: .9rem; max-width: 980px; }
+.bubble { position: relative; padding: .85rem 1.1rem; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); max-width: 92%; }
+.bubble .who { font-size: .68rem; text-transform: uppercase; letter-spacing: .12em; color: var(--faint); margin-bottom: .4rem; }
+.bubble.planner { align-self: flex-start; border-top-left-radius: 4px; border-color: rgba(139,124,255,.3); background: linear-gradient(160deg, rgba(139,124,255,.10), var(--panel)); }
+.bubble.you { align-self: flex-end; border-top-right-radius: 4px; border-color: rgba(56,214,232,.28); background: linear-gradient(200deg, rgba(56,214,232,.09), var(--panel)); }
+.bubble.reply { width: min(760px, 92%); }
+.bubble.planner:has(details) { max-width: 100%; align-self: stretch; }
+.understanding { color: var(--muted); font-style: italic; margin: 0 0 .7rem; }
+.qblock { margin: .55rem 0; }
+.qtext { font-weight: 600; }
+.pre-wrap { white-space: pre-wrap; margin-top: .3rem; }
+.answer { margin: .35rem 0; }
+.chips { display: flex; gap: .45rem; flex-wrap: wrap; margin: .45rem 0; }
+.chip { border-radius: 99px; padding: .3rem .8rem; font-size: .8rem; text-align: left; }
+.chip em { color: var(--accent2); font-style: normal; }
+.chip.on { background: rgba(139,124,255,.25); border-color: var(--accent); }
+.thinking { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.dots { display: inline-flex; gap: 4px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); animation: pulse 1s infinite; }
+.dots i:nth-child(2) { animation-delay: .2s; }
+.dots i:nth-child(3) { animation-delay: .4s; }

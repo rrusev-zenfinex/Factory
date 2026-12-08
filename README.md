@@ -41,6 +41,8 @@ npx tsx src/cli.ts queue add "..." --target D:\FactorySandbox
 npx tsx src/cli.ts postmerge <runId>      # failed post-merge CI -> GitHub bug issue -> queued work item
 ```
 
+The planning phase is a chat: after you describe the work (or point at an issue) the planner reads the repo and asks 1-3 questions per round with suggested answers, you answer in the run's **Planning chat**, and it repeats until the plan is clear. You then approve it, or ask for changes (it revises the previous plan). Plan review is on by default for every plan (turn it off in Settings or per run).
+
 Start with `serve`, open the dashboard, register a target repository under Settings, then queue work from **New work item**. Only registered targets can be queued from the dashboard; the CLI is optional.
 
 For the dashboard UI: `npm --prefix dashboard install && npm --prefix dashboard run build`.

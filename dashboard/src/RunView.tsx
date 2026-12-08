@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, getToken, type LogLine, type PlanView } from './api'
+import { Chat } from './Chat'
 import { usePoll, usd, when } from './hooks'
 
 const TERMINAL = new Set(['merged', 'awaiting_human', 'escalated', 'failed'])
-type Pane = 'overview' | 'log' | 'messages' | 'diff' | 'screens'
+type Pane = 'chat' | 'overview' | 'log' | 'messages' | 'diff' | 'screens'
+const PLANNING = new Set(['planning', 'awaiting_input', 'awaiting_plan_gate'])
 
 /** Everything about one run: status, controls, plan, timeline, live log, agent messages, diff, screenshots. */
 export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
   const d = usePoll(() => api.run(id), 2000)
   const [pane, setPane] = useState<Pane>('overview')
+  const [picked, setPicked] = useState(false)
+  // While the run is still being planned, the conversation is the natural place to be (until the user picks a tab).
+  const planning = d.data ? PLANNING.has(d.data.run.state) : false
+  useEffect(() => { if (d.data && !picked) setPane(planning ? 'chat' : 'overview') }, [d.data !== undefined, planning, picked])
   const [msg, setMsg] = useState<string | null>(null)
   const [guidance, setGuidance] = useState('')
 
@@ -28,7 +34,7 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
     }
   }
 
-  const panes: [Pane, string][] = [['overview', 'Overview'], ['log', 'Live log'], ['messages', `Agent messages (${messages.length})`], ['diff', 'Diff'], ['screens', 'Screenshots']]
+  const panes: [Pane, string][] = [['chat', 'Planning chat'], ['overview', 'Overview'], ['log', 'Live log'], ['messages', `Agent messages (${messages.length})`], ['diff', 'Diff'], ['screens', 'Screenshots']]
   return (
     <div className="card">
       <div className="row">
@@ -45,7 +51,7 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
         {run.ctx.prRef && <> · PR {run.ctx.prRef.startsWith('http') ? <a href={run.ctx.prRef} target="_blank" rel="noreferrer">{run.ctx.prRef}</a> : run.ctx.prRef}</>}
       </div>
       {run.escalationReason && <p className="error">Escalated: {run.escalationReason}</p>}
-      {open.length > 0 && <p className="warn-text">Waiting for you: {open.length} open question(s). Answer in the Inbox.</p>}
+      {open.length > 0 && <p className="warn-text">Waiting for you: {open.length} open question(s). {PLANNING.has(run.state) ? <a href="#" onClick={(e) => { e.preventDefault(); setPicked(true); setPane('chat') }}>Answer in the planning chat</a> : 'Answer in the Inbox.'}</p>}
 
       <div className="row" style={{ margin: '.5rem 0' }}>
         {!terminal && run.status !== 'running' && <button className="primary" onClick={() => act('Resume', () => api.resume(id))}>Resume</button>}
@@ -57,14 +63,15 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
       {msg && <p className="small muted">{msg}</p>}
 
       <nav className="subtabs">
-        {panes.map(([k, label]) => <button key={k} className={pane === k ? 'tab active' : 'tab'} onClick={() => setPane(k)}>{label}</button>)}
+        {panes.map(([k, label]) => <button key={k} className={pane === k ? 'tab active' : 'tab'} onClick={() => { setPicked(true); setPane(k) }}>{label}</button>)}
       </nav>
+      {pane === 'chat' && <Chat id={id} data={d.data} reload={d.reload} />}
       {pane === 'overview' && (
         <>
           <div className="muted small">loop rounds — {Object.entries(run.counters).map(([k, v]) => `${k}: ${v}`).join(' · ')} · UI {run.uiAffected ? 'affected' : 'not affected'}</div>
           <h4>Work item</h4>
           <pre>{run.workItem.description}</pre>
-          {plans.length > 0 && <Plan version={plans[plans.length - 1]!.version} count={plans.length} plan={plans[plans.length - 1]!.plan} />}
+          {plans.length > 0 && <PlanCard version={plans[plans.length - 1]!.version} count={plans.length} plan={plans[plans.length - 1]!.plan} open />}
           <h4>Timeline</h4>
           <div className="small">
             {transitions.map((t, i) => <div key={i}><span className="muted">{when(t.at)}</span> {t.from} <em>—{t.event}→</em> <strong>{t.to}</strong></div>)}
@@ -92,7 +99,7 @@ export function RunView({ id, onBack }: { id: string; onBack?: () => void }) {
   )
 }
 
-function Plan({ version, count, plan }: { version: number; count: number; plan: PlanView }) {
+export function PlanCard({ version, count, plan, open }: { version: number; count: number; plan: PlanView; open?: boolean }) {
   return (
     <div>
       <h4>Plan v{version}{count > 1 ? ` (of ${count})` : ''} — risk {plan.risk.level}{plan.risk.triggers.length ? ` (${plan.risk.triggers.join(', ')})` : ''}</h4>
@@ -102,7 +109,7 @@ function Plan({ version, count, plan }: { version: number; count: number; plan: 
           <li key={r.id}><strong>{r.id}</strong> {r.text}<ul>{r.acceptance.map((a, i) => <li key={i} className="muted">✓ {a}</li>)}</ul></li>
         ))}
       </ul>
-      <details>
+      <details open={open}>
         <summary>{plan.tasks.length} task(s), {plan.contracts.length} contract change(s){plan.uiAffected ? ', UI affected' : ''}</summary>
         <ul className="small">
           {plan.tasks.map((t) => <li key={t.id}>{t.id} [{t.service} / {t.stack}] {t.description}</li>)}

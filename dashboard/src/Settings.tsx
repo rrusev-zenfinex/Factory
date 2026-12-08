@@ -63,6 +63,7 @@ export function Settings() {
 
       <h3>Defaults</h3>
       <div className="card cols">
+        <label className="check"><input type="checkbox" checked={s.defaults.reviewPlan} onChange={(e) => set({ defaults: { ...s.defaults, reviewPlan: e.target.checked } })} /> Review every plan with me before building</label>
         <label className="check"><input type="checkbox" checked={s.defaults.createPr} onChange={(e) => set({ defaults: { ...s.defaults, createPr: e.target.checked } })} /> Real PRs by default (otherwise dry run)</label>
         <label>Soft budget per run (USD)
           <input type="number" min="0.5" step="0.5" value={s.defaults.budgetUsd} onChange={(e) => set({ defaults: { ...s.defaults, budgetUsd: Number(e.target.value) } })} />

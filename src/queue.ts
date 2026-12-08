@@ -61,6 +61,11 @@ export class Queue {
     }
   }
 
+  /** Link a running item to its run as soon as the run exists (the dashboard follows this link). */
+  attach(id: number, runId: string): void {
+    this.db.prepare('UPDATE queue SET run_id = ? WHERE id = ?').run(runId, id);
+  }
+
   complete(id: number, runId: string | null, status: 'done' | 'failed'): void {
     this.db.prepare('UPDATE queue SET status = ?, run_id = ? WHERE id = ?').run(status, runId, id);
   }

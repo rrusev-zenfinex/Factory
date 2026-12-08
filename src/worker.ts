@@ -78,7 +78,10 @@ export class Worker implements Controller {
     const run = this.o.store.getRun(runId);
     if (!run) return { ok: false, message: 'no such run' };
     if (TERMINAL_STATES.has(run.state)) return { ok: false, message: `run is already ${run.state}` };
-    if (this.active?.runId === runId) return { ok: true, message: 'run is already active' };
+    if (this.active?.runId === runId) {
+      this.wake();
+      return { ok: true, message: 'run is already active' };
+    }
     if (this.active) return { ok: false, message: `run ${this.active.runId} is active; the factory handles one run at a time` };
     this.o.store.setStatus(runId, 'running');
     this.active = { itemId: null, runId, crashes: 0 };
@@ -127,6 +130,7 @@ export class Worker implements Controller {
         try {
           const workItem = await getAdapter(item.adapter).fetch(item.ref);
           const run = store.createRun(workItem, item.target, item.options);
+          queue.attach(item.id, run.id);
           this.active = { itemId: item.id, runId: run.id, crashes: 0 };
           this.log(`item ${item.id} -> run ${run.id}: ${workItem.title}`);
         } catch (e) {

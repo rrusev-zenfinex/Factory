@@ -76,7 +76,7 @@ export default function App() {
           {!runId && tab === 'history' && <History onOpen={setRunId} />}
           {!runId && tab === 'inbox' && <Inbox onChange={inbox.reload} onOpen={setRunId} />}
           {!runId && tab === 'memory' && <Memory />}
-          {!runId && tab === 'new' && <NewItem onQueued={() => go('live')} />}
+          {!runId && tab === 'new' && <NewItem onQueued={() => go('live')} onOpenRun={setRunId} />}
           {!runId && tab === 'skills' && <Skills />}
           {!runId && tab === 'settings' && <Settings />}
         </main>

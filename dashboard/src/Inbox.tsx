@@ -18,7 +18,6 @@ export function Inbox({ onChange, onOpen }: { onChange?: () => void; onOpen?: (i
 }
 
 function Item({ item, onDone, onOpen }: { item: InboxItem; onDone: () => void; onOpen?: (id: string) => void }) {
-  const [text, setText] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -44,16 +43,13 @@ function Item({ item, onDone, onOpen }: { item: InboxItem; onDone: () => void; o
         <span className="muted small">{when(item.askedAt)} · run {item.runId}</span>{onOpen && <button onClick={() => onOpen(item.runId)}>Open run</button>}
       </div>
       <pre className="question">{item.question}</pre>
-      {item.kind === 'gate' ? (
-        <div className="row">
-          <button disabled={busy} className="primary" onClick={() => send('yes')}>Approve</button>
-          <button disabled={busy} className="danger" onClick={() => send('no')}>Reject</button>
-        </div>
+      {item.kind !== 'budget' ? (
+        <div className="row"><button className="primary" onClick={() => onOpen?.(item.runId)}>Answer in the planning chat →</button><span className="muted small">{item.kind === 'gate' ? 'Review the plan, approve or ask for changes.' : 'The planner has questions, with suggested answers.'}</span></div>
       ) : (
-        <form className="row" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send(text.trim()) }}>
-          <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Your answer…" rows={3} />
-          <button disabled={busy || !text.trim()} className="primary">Send answer</button>
-        </form>
+        <div className="row">
+          <button disabled={busy} className="primary" onClick={() => send('yes')}>Continue</button>
+          <button disabled={busy} className="danger" onClick={() => send('no')}>Stop the run</button>
+        </div>
       )}
       {err && <p className="error">{err}</p>}
     </div>

@@ -206,7 +206,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
       if (!q) throw new HttpError(409, 'run has no open question');
       store.answerQuestion(q.id, answer);
       opts.onAnswer?.(runId);
-      opts.controller?.wake();
+      opts.controller?.resume(runId);
       return ok({ answered: q.id, runId });
     }
     // Answer one specific question (the planning chat). Plan gates take an explicit decision, never guessed from prose.
@@ -223,7 +223,8 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
       } else if (!text) throw new HttpError(400, 'answer is empty');
       store.answerQuestion(q.id, text);
       opts.onAnswer?.(q.runId);
-      opts.controller?.wake();
+      // Adopts the run again if the server was restarted while it waited for this answer.
+      if (store.openCount(q.runId, q.kind) === 0) opts.controller?.resume(q.runId);
       return ok({ answered: q.id, runId: q.runId, remaining: store.openCount(q.runId, q.kind) });
     }
     if (seg[1] === 'stats' && method === 'GET') return ok(stats());

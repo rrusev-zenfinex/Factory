@@ -77,6 +77,7 @@ describe('worker', () => {
     await worker.tick();
     const [run] = store.listRuns();
     expect(run!.options.budgetUsd).toBe(7);
+    expect(queue.list()[0]!.runId).toBe(run!.id);
     expect(run!.state).toBe('awaiting_human');
     expect(queue.list()[0]!.status).toBe('done');
     expect(worker.status().active).toBeNull();
