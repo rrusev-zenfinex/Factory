@@ -137,11 +137,12 @@ export async function runIntegration(ws: Workspace, plan: Plan, opts: RunnerOpti
   const under = [...new Set(plan.tasks.map((t) => t.service))].map((n) => byName.get(n)).filter((s): s is ServiceDescriptor => !!s && !!s.commands.run && s.ports.length > 0 && !s.ui);
   const real = plan.dependencies.filter((d) => d.mode === 'real').map((d) => byName.get(d.service)).filter((s): s is ServiceDescriptor => !!s && !!s.commands.run);
   const stubbed = plan.dependencies.filter((d) => d.mode === 'stub');
+  // Nothing runnable under test (e.g. a UI-only plan): API integration has nothing to do and the UI stage covers it.
+  // Stub dependencies only matter when a service is actually under test.
+  if (!under.length) return { outcome: 'pass', failures: [] };
   if (stubbed.length) {
     return { outcome: 'fail', failures: [{ id: 'stubs', request: '-', expected: 'dependency stubs available', actual: `contract-based stubs not implemented yet for: ${stubbed.map((s) => s.service).join(', ')}`, planRef: '-', cause: 'plan' }], reason: 'stub dependencies unsupported' };
   }
-  if (!under.length) return { outcome: 'pass', failures: [] }; // nothing runnable (e.g. UI-only plan): covered by the UI stage
-
   const started: RunningService[] = [];
   const failures: Failure[] = [];
   try {

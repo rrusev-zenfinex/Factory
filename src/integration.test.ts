@@ -55,10 +55,24 @@ describe('runIntegration', () => {
     dependencies: [],
   } as unknown as Plan;
 
-  it('flags missing stub support instead of silently passing', async () => {
-    const r = await runIntegration({ target: tmpdir(), a: tmpdir(), b: tmpdir() } as never, { ...plan, dependencies: [{ service: 'x', mode: 'stub' }] } as Plan);
+  function repoWith(svc: string) {
+    const target = mkdtempSync(join(tmpdir(), 'it-'));
+    mkdirSync(join(target, 'services', 's'), { recursive: true });
+    writeFileSync(join(target, 'services', 's', 'service.yaml'), svc);
+    return target;
+  }
+
+  it('flags missing stub support when a runnable service is under test', async () => {
+    const target = repoWith('name: s\nstack: dotnet\npath: services/s\ncommands:\n  run: node -e "0"\nports: [45998]\n');
+    const r = await runIntegration({ target, a: target, b: tmpdir() } as never, { ...plan, dependencies: [{ service: 'x', mode: 'stub' }] } as Plan);
     expect(r.outcome).toBe('fail');
     expect(r.failures[0]!.cause).toBe('plan');
+  });
+
+  it('a UI-only plan (no runnable service under test) passes integration even with stub dependencies', async () => {
+    const target = repoWith('name: s\nstack: react\npath: services/s\ncommands:\n  run: node -e "0"\nports: [45997]\nui: true\n');
+    const r = await runIntegration({ target, a: target, b: tmpdir() } as never, { ...plan, dependencies: [{ service: 'api', mode: 'stub' }] } as Plan);
+    expect(r.outcome).toBe('pass');
   });
 
   it('reports a service that fails to start as an implementation failure', async () => {

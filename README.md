@@ -1,34 +1,62 @@
 # Software Factory
 
-Prompt (or Jira/GitHub issue) in, reviewed PR out. See [SPEC.md](SPEC.md) for the architecture.
+Prompt (or GitHub issue) in, reviewed and CI-checked PR out. Architecture: [SPEC.md](SPEC.md).
 
-## Status: phase 1 skeleton
+## Status: first working version
 
-Real: domain schemas, adapters, SQLite run store, deterministic state machine, resumable runner, workspace manager,
-Agent SDK planner (read-only, schema-validated), dry-run PR, CLI.
-Stubbed: implementer, blind tester, integration runner, arbiter, deterministic gates, reviewer, UI stage, CI, merge.
+The whole pipeline runs with real agents:
+
+| Stage | Implementation |
+|---|---|
+| Intake | `prompt` and `github` (issue) adapters; optional write-back |
+| Planner | read-only Agent SDK session, schema-validated plan, asks clarifying questions, sees system memory |
+| Human gate | risk rules (auth, breaking contract, cross-service, dependencies, infra/IAM/prod, migrations/secrets) |
+| Implementer | edits worktree A under an enforced tool policy; unit tests only; orchestrator owns git |
+| Blind tester | works in workspace B (contract slice only, no source); black-box `node:test` HTTP tests |
+| Integration | starts services from worktree A, runs the tests, structured failure reports (never test source) |
+| Arbiter | classifies failures as implementation / test / plan flaw against the plan |
+| Gates | format, lint, build, unit, audit, undeclared-breaking OpenAPI diff, scope and hard-block file rules |
+| PR | real push + PR via `gh` with `--create-pr`, otherwise a dry run |
+| Reviewer | fresh context (plan + prompt + diff), posted as a GitHub review with inline comments |
+| UI | blind Playwright author (workspace C), headless run, UX expert on before/after screenshots |
+| CI + merge | waits for required checks, merges if branch protection allows, else `awaiting_human` |
+| Memory | decisions from merged runs, service index re-built from git HEAD, stale-decision flagging, proposed rules from reviews |
+| Dashboard | live status, history and cost, approval inbox, memory editor, new work item form |
 
 ## Usage
 
 ```
 npm install
-npm test                      # state machine + runner tests, no LLM calls
+npm test                                   # 50 tests, no LLM calls
 npm run build
+npx playwright install chromium            # once, for the UI stage
 
-# real planner run against a target repo; PR stays a dry run unless --create-pr
-npx tsx src/cli.ts run "Add DELETE /notes/{id}" --target D:\FactorySandbox --stop-after pr_open
+npx tsx src/cli.ts run "Add DELETE /notes/{id}" --target D:\FactorySandbox            # dry-run PR
+npx tsx src/cli.ts run "..." --target D:\FactorySandbox --create-pr                    # real PR + merge
+npx tsx src/cli.ts run "..." --target D:\FactorySandbox --stubs --stop-after pr_open  # planner only
 npx tsx src/cli.ts status [runId]
-npx tsx src/cli.ts answer <runId> yes     # answer an open question or plan gate
-npx tsx src/cli.ts resume <runId>
+npx tsx src/cli.ts answer <runId> yes     # answer a question, plan gate or budget prompt; then `resume <runId>`
+npx tsx src/cli.ts serve                  # dashboard + API on :4317 + one-at-a-time queue worker
+npx tsx src/cli.ts queue add "..." --target D:\FactorySandbox
+npx tsx src/cli.ts postmerge <runId>      # failed post-merge CI -> GitHub bug issue -> queued work item
 ```
 
-Auth for the planner is whatever the Claude Code CLI on this machine uses (login or `ANTHROPIC_API_KEY`).
-State: `FACTORY_DB` (default `.factory.db`); per-run worktrees: `FACTORY_WORK` (default `.work`).
+For the dashboard UI: `npm --prefix dashboard install && npm --prefix dashboard run build`.
 
-## Layout
+Auth for agents is whatever the Claude Code CLI uses (login or `ANTHROPIC_API_KEY`). Env: `FACTORY_DB`, `FACTORY_WORK`,
+`FACTORY_TOKEN` (required header on dashboard mutations), `SLACK_WEBHOOK_URL` (notifications; the console is always on).
 
-- `src/machine.ts`: pure transition table, loop caps (default 2), escalation edges
-- `src/runner.ts`: executes the handler for the persisted state, records each transition before the next stage runs
-- `src/workspace.ts`: worktree A (real checkout) and workspace B (empty dir + contract slice only; the tester is blind by construction)
-- `src/planner.ts`: the only real agent so far
-- `src/stubs.ts`: canned agents for every other role
+## Target repo contract
+
+Each service has `services/<name>/service.yaml` with `stack`, `path`, `commands` (`install`, `build`, `lint`, `format`, `unit`,
+`run`, optional `audit`), `contract.path`, `ports`, `dependsOn`, `ui`. See the sandbox at https://github.com/rrusev-zenfinex/FactorySandbox.
+
+## Known gaps
+
+- No contract-based stubs for neighbouring services yet (a plan that asks for `stub` dependencies is flagged, not run).
+- Integration tests run services as local processes, not in Docker/testcontainers; no fake OIDC provider yet.
+- No coverage threshold gate; `audit` runs only if a descriptor defines it.
+- Retrieval is keyword (FTS5). `Embedder` in `src/memory.ts` is the seam for vectors.
+- UI test failures count as implementation failures (no UI arbiter).
+- No Jira adapter. Slack is a webhook, not the Slack connector.
+- Windows-first; Rust and Angular stacks are untested (the sandbox has .NET and React).
