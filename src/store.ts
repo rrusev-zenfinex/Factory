@@ -60,6 +60,11 @@ export class Store {
     this.db.close();
   }
 
+  /** Underlying handle, shared with Memory / Queue so everything lives in one SQLite file. */
+  get raw(): DatabaseSync {
+    return this.db;
+  }
+
   createRun(workItem: WorkItem, target: string): RunRow {
     const id = randomUUID().slice(0, 8);
     const t = now();
