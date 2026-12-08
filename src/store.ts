@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Plan, WorkItem } from './domain.js';
 import { newCtx, type Event, type RunCtx, type RunState } from './machine.js';
+import { defaultRunOptions, RunOptionsSchema, type RunOptions } from './options.js';
 
 export type RunStatus = 'running' | 'paused' | 'stopped' | 'done';
 
@@ -12,6 +13,9 @@ export interface RunRow {
   state: RunState;
   status: RunStatus;
   ctx: RunCtx;
+  options: RunOptions;
+  /** A human asked to cancel; the runner honours it at the next stage boundary. */
+  cancelRequested: boolean;
   costUsd: number;
   createdAt: string;
   updatedAt: string;
@@ -43,6 +47,9 @@ CREATE TABLE IF NOT EXISTS plans (
 CREATE TABLE IF NOT EXISTS pending_questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, kind TEXT NOT NULL,
   question TEXT NOT NULL, answer TEXT, asked_at TEXT NOT NULL, answered_at TEXT);
+CREATE TABLE IF NOT EXISTS run_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_run_log_run ON run_log (run_id, id);
 `;
 
 const now = () => new Date().toISOString();
@@ -54,6 +61,10 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
+    // Additive migrations for databases created before these columns existed.
+    const cols = (this.db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('options')) this.db.exec("ALTER TABLE runs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'");
+    if (!cols.includes('cancel_requested')) this.db.exec('ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0');
   }
 
   close(): void {
@@ -65,12 +76,12 @@ export class Store {
     return this.db;
   }
 
-  createRun(workItem: WorkItem, target: string): RunRow {
+  createRun(workItem: WorkItem, target: string, options: Partial<RunOptions> = {}): RunRow {
     const id = randomUUID().slice(0, 8);
     const t = now();
     this.db
-      .prepare('INSERT INTO runs (id, work_item, target, state, status, ctx, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(id, JSON.stringify(workItem), target, 'planning', 'running', JSON.stringify(newCtx()), t, t);
+      .prepare('INSERT INTO runs (id, work_item, target, state, status, ctx, options, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(id, JSON.stringify(workItem), target, 'planning', 'running', JSON.stringify(newCtx()), JSON.stringify(RunOptionsSchema.parse({ ...defaultRunOptions(), ...options })), t, t);
     return this.getRun(id)!;
   }
 
@@ -81,6 +92,19 @@ export class Store {
 
   listRuns(): RunRow[] {
     return (this.db.prepare('SELECT * FROM runs ORDER BY created_at DESC').all() as Record<string, unknown>[]).map(toRun);
+  }
+
+  requestCancel(id: string): void {
+    this.db.prepare('UPDATE runs SET cancel_requested = 1, updated_at = ? WHERE id = ?').run(now(), id);
+  }
+
+  addLog(runId: string, line: string): void {
+    this.db.prepare('INSERT INTO run_log (run_id, at, line) VALUES (?,?,?)').run(runId, now(), line.slice(0, 4000));
+  }
+
+  /** Log lines after fterId (exclusive), oldest first. */
+  getLog(runId: string, afterId = 0, limit = 500): { id: number; at: string; line: string }[] {
+    return this.db.prepare('SELECT id, at, line FROM run_log WHERE run_id = ? AND id > ? ORDER BY id LIMIT ?').all(runId, afterId, limit) as never;
   }
 
   setStatus(id: string, status: RunStatus): void {
@@ -176,6 +200,8 @@ function toRun(r: Record<string, unknown>): RunRow {
     state: r.state as RunState,
     status: r.status as RunStatus,
     ctx: JSON.parse(r.ctx as string),
+    options: RunOptionsSchema.parse(JSON.parse((r.options as string) || '{}')),
+    cancelRequested: Boolean(r.cancel_requested),
     costUsd: r.cost_usd as number,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,

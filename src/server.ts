@@ -1,16 +1,27 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { Memory } from './memory.js';
+import { RunOptionsSchema, SettingsSchema } from './options.js';
 import type { Queue } from './queue.js';
+import { loadServices } from './services.js';
+import type { SettingsStore } from './settings.js';
+import type { Controller } from './worker.js';
 import type { Store } from './store.js';
 
 export interface ServerOptions {
   store: Store;
   memory: Memory;
   queue: Queue;
+  /** Dashboard-editable settings (targets, defaults, caps, gate rules, models). */
+  settings: SettingsStore;
+  /** Lets the dashboard wake the worker and resume / cancel / requeue runs. */
+  controller?: Controller;
+  /** Where run workspaces live (<workRoot>/<runId>/a|b|c). Needed for diff and artifacts. */
+  workRoot?: string;
   /** 0 = ephemeral port (read it back from the returned `port`). */
   port: number;
   /** When set, every mutating request (POST/PATCH/DELETE) must send `x-factory-token: <token>`. */
@@ -50,7 +61,17 @@ const MIME: Record<string, string> = {
 };
 
 const AnswerBody = z.object({ answer: z.string().min(1).max(20_000) });
-const QueueBody = z.object({ adapter: z.string().min(1).max(64), ref: z.string().min(1).max(50_000), target: z.string().min(1).max(1024) });
+const QueueBody = z.object({
+  adapter: z.string().min(1).max(64),
+  ref: z.string().min(1).max(50_000),
+  /** Name of a registered target (Settings). Raw paths are refused. */
+  target: z.string().min(1).max(1024),
+  options: RunOptionsSchema.partial().optional(),
+});
+const RequeueBody = z.object({ guidance: z.string().max(20_000).default('') });
+const ValidateBody = z.object({ path: z.string().min(1).max(1024) });
+const ReindexBody = z.object({ target: z.string().min(1).max(1024) });
+const WorkerBody = z.object({ enabled: z.boolean() });
 const DecisionCreate = z.object({ title: z.string().min(1).max(500), rationale: z.string().min(1).max(20_000), files: z.array(z.string()).max(200).optional() });
 const DecisionPatch = z.object({
   title: z.string().min(1).max(500).optional(),
@@ -61,7 +82,7 @@ const ConventionCreate = z.object({ stack: z.string().min(1).max(64), rule: z.st
 const ConventionPatch = z.object({ status: z.enum(['proposed', 'accepted', 'rejected']) });
 
 export function startServer(opts: ServerOptions): Promise<RunningServer> {
-  const { store, memory, queue } = opts;
+  const { store, memory, queue, settings } = opts;
   const db = store.raw;
   const staticDir = resolve(opts.staticDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dashboard', 'dist'));
 
@@ -180,6 +201,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
       if (!q) throw new HttpError(409, 'run has no open question');
       store.answerQuestion(q.id, answer);
       opts.onAnswer?.(runId);
+      opts.controller?.wake();
       return ok({ answered: q.id, runId });
     }
     if (seg[1] === 'stats' && method === 'GET') return ok(stats());
@@ -188,11 +210,105 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     // queue
     if (seg[1] === 'queue' && seg.length === 2) {
       if (method === 'GET') return ok(queue.list());
-      if (method === 'POST') return ok(queue.enqueue(await body(QueueBody)), 201);
+      if (method === 'POST') {
+        const b = await body(QueueBody);
+        // The dashboard can launch agents in a directory, so only registered targets are accepted.
+        const target = settings.resolveTarget(b.target);
+        if (!target) throw new HttpError(400, `unknown target "${b.target}": register it under Settings first`);
+        const merged = { ...settings.get().defaults, ...(b.options ?? {}) };
+        const item = queue.enqueue({ adapter: b.adapter, ref: b.ref, target, options: { ...b.options, createPr: merged.createPr } });
+        opts.controller?.wake();
+        return ok(item, 201);
+      }
+    }
+    if (seg[1] === 'queue' && seg[3] === 'cancel' && seg.length === 4 && method === 'POST') {
+      const id = idParam(seg[2]);
+      if (!queue.cancel(id)) throw new HttpError(409, 'only queued items can be cancelled (cancel the run instead)');
+      return ok({ cancelled: id });
+    }
+
+    // run controls
+    if (seg[1] === 'runs' && seg.length === 4 && method === 'POST' && ['resume', 'cancel', 'requeue', 'postmerge'].includes(seg[3]!)) {
+      const runId = seg[2]!;
+      const run = store.getRun(runId);
+      if (!run) throw new HttpError(404, 'unknown run');
+      const c = opts.controller;
+      if (!c) throw new HttpError(503, 'no worker attached to this server');
+      if (seg[3] === 'postmerge') {
+        const { reportPostMergeFailure } = await import('./github.js');
+        if (!run.ctx.prRef?.startsWith('http')) throw new HttpError(409, 'run has no real PR');
+        return ok(reportPostMergeFailure({ prRef: run.ctx.prRef, runId, title: run.workItem.title, target: run.target, queue }));
+      }
+      const r = seg[3] === 'resume' ? c.resume(runId) : seg[3] === 'cancel' ? c.cancel(runId) : c.requeue(runId, (await body(RequeueBody)).guidance);
+      if (!r.ok) throw new HttpError(409, r.message);
+      return ok(r);
+    }
+    if (seg[1] === 'runs' && seg[3] === 'log' && seg.length === 4 && method === 'GET') {
+      if (!store.getRun(seg[2]!)) throw new HttpError(404, 'unknown run');
+      return ok(store.getLog(seg[2]!, Number(url.searchParams.get('after') ?? 0) || 0));
+    }
+    if (seg[1] === 'runs' && seg[3] === 'diff' && seg.length === 4 && method === 'GET') {
+      const run = store.getRun(seg[2]!);
+      if (!run) throw new HttpError(404, 'unknown run');
+      const a = opts.workRoot ? join(opts.workRoot, run.id, 'a') : undefined;
+      if (!a || !existsSync(a)) return ok({ diff: null, note: 'workspace no longer exists' });
+      const out = await sh('git', ['diff', '--no-color', `${(await sh('git', ['merge-base', 'HEAD', 'main'], a)).trim() || 'HEAD~1'}...HEAD`], a);
+      return ok({ diff: out.length > 400_000 ? out.slice(0, 400_000) + '\n… truncated' : out });
+    }
+    if (seg[1] === 'runs' && seg[3] === 'artifacts' && method === 'GET') {
+      const run = store.getRun(seg[2]!);
+      if (!run) throw new HttpError(404, 'unknown run');
+      const dir = opts.workRoot ? join(opts.workRoot, run.id, 'c', 'artifacts') : undefined;
+      if (seg.length === 4) {
+        const files = dir && existsSync(dir) ? readdirSync(dir).filter((f) => /\.(png)$/i.test(f)) : [];
+        return ok(files);
+      }
+      // Single file: strictly a bare file name inside the artifacts directory.
+      const name = decodeURIComponent(seg[4] ?? '');
+      if (!dir || !/^[\w.-]+\.png$/i.test(name) || !existsSync(join(dir, name))) throw new HttpError(404, 'no such artifact');
+      return { status: 200, body: { __file: join(dir, name) } };
+    }
+
+    // settings, doctor, targets, worker
+    if (seg[1] === 'settings' && seg.length === 2) {
+      if (method === 'GET') return ok(settings.get());
+      if (method === 'PUT') {
+        try {
+          return ok(settings.set(await readJson(req)));
+        } catch (e) {
+          if (e instanceof HttpError) throw e;
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
+    }
+    if (seg[1] === 'doctor' && method === 'GET') return ok(await doctor());
+    if (seg[1] === 'targets' && seg[2] === 'validate' && method === 'POST') {
+      const { path } = await body(ValidateBody);
+      if (!existsSync(join(path, '.git'))) return ok({ ok: false, error: 'not a git repository (no .git found)', services: [] });
+      try {
+        const services = loadServices(path).map((s) => ({ name: s.name, stack: s.stack, ports: s.ports, ui: !!s.ui }));
+        return ok({ ok: true, services, warning: services.length ? null : 'no services/*/service.yaml found; the factory will have nothing to build against' });
+      } catch (e) {
+        return ok({ ok: false, error: (e as Error).message, services: [] });
+      }
+    }
+    if (seg[1] === 'worker' && seg.length === 2) {
+      if (method === 'GET') return ok({ ...(opts.controller?.status() ?? { running: false, active: null }), enabled: settings.get().workerEnabled });
+      if (method === 'POST') {
+        settings.set({ ...settings.get(), workerEnabled: (await body(WorkerBody)).enabled });
+        opts.controller?.wake();
+        return ok({ enabled: settings.get().workerEnabled });
+      }
     }
 
     // memory
     if (seg[1] === 'memory') {
+      if (seg[2] === 'reindex' && method === 'POST') {
+        const target = settings.resolveTarget((await body(ReindexBody)).target);
+        if (!target) throw new HttpError(400, 'unknown target');
+        const r = memory.reindex(target);
+        return ok({ services: r.services.length, head: r.head, staled: r.staled });
+      }
       if (seg[2] === 'services' && method === 'GET') return ok(memory.listServices());
       if (seg[2] === 'search' && method === 'GET') return ok(memory.search(url.searchParams.get('q') ?? '', 20));
       if (seg[2] === 'decisions') {
@@ -267,7 +383,11 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
         const url = new URL(req.url ?? '/', 'http://localhost');
         if (url.pathname.startsWith('/api/') || url.pathname === '/api') {
           const r = await route(req, url);
-          send(r.status, r.body);
+          const file = (r.body as { __file?: string } | null)?.__file;
+          if (file) {
+            res.writeHead(200, { 'content-type': 'image/png', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
+            res.end(readFileSync(file));
+          } else send(r.status, r.body);
         } else if (req.method === 'GET' || req.method === 'HEAD') {
           if (!serveStatic(url, res)) send(404, { error: 'not found' });
         } else {
@@ -318,4 +438,62 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError(400, 'invalid JSON');
   }
+}
+
+function sh(cmd: string, args: string[], cwd?: string, timeoutMs = 15_000): Promise<string> {
+  return new Promise((res) => {
+    let out = '';
+    let p;
+    try {
+      p = spawn(cmd, args, { cwd, shell: false, windowsHide: true });
+    } catch {
+      return res('');
+    }
+    const timer = setTimeout(() => p.kill(), timeoutMs);
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (out += d));
+    p.on('error', () => res(''));
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      res(code === 0 || out ? out : '');
+    });
+  });
+}
+
+/** Environment checks shown on the Settings page. Each is independent; none throws. */
+async function doctor() {
+  const check = async (name: string, fn: () => Promise<{ ok: boolean; detail: string }>) => {
+    try {
+      return { name, ...(await fn()) };
+    } catch (e) {
+      return { name, ok: false, detail: (e as Error).message };
+    }
+  };
+  const first = (s: string) => s.split('\n').find((l) => l.trim())?.trim() ?? '';
+  return Promise.all([
+    check('Node.js', async () => ({ ok: Number(process.versions.node.split('.')[0]) >= 22, detail: `v${process.versions.node} (needs 22+ for node:sqlite)` })),
+    check('git', async () => {
+      const o = await sh('git', ['--version']);
+      return { ok: /git version/.test(o), detail: first(o) || 'not found on PATH' };
+    }),
+    check('GitHub CLI login', async () => {
+      const o = await sh('gh', ['auth', 'status']);
+      return { ok: /Logged in/i.test(o), detail: first(o) || 'gh not found or not logged in (run: gh auth login)' };
+    }),
+    check('Claude Code login', async () => {
+      const o = await sh('claude', ['--version']);
+      return { ok: /\d+\.\d+/.test(o), detail: o ? `claude ${first(o)} (agents use this login; no API key needed)` : 'claude CLI not found on PATH' };
+    }),
+    check('Docker', async () => {
+      const o = await sh('docker', ['version', '--format', '{{.Server.Version}}'], undefined, 8_000);
+      return { ok: /^\d/.test(first(o)), detail: /^\d/.test(first(o)) ? `server ${first(o)}` : 'Docker not running (only needed for container-based tests)' };
+    }),
+    check('Playwright browsers', async () => {
+      const dirs = [join(process.env.LOCALAPPDATA ?? '', 'ms-playwright'), join(process.env.HOME ?? process.env.USERPROFILE ?? '', '.cache', 'ms-playwright')];
+      const found = dirs.flatMap((d) => (existsSync(d) ? readdirSync(d).filter((n) => n.startsWith('chromium')) : []));
+      return { ok: found.length > 0, detail: found.length ? found[0]! : 'chromium not installed (npx playwright install chromium); only needed for UI changes' };
+    }),
+    check('Slack notifications', async () => ({ ok: !!process.env.SLACK_WEBHOOK_URL, detail: process.env.SLACK_WEBHOOK_URL ? 'SLACK_WEBHOOK_URL set' : 'SLACK_WEBHOOK_URL not set (dashboard + console only)' })),
+    check('Dashboard token', async () => ({ ok: !!process.env.FACTORY_TOKEN, detail: process.env.FACTORY_TOKEN ? 'FACTORY_TOKEN set; mutations require it' : 'FACTORY_TOKEN not set; anyone on this machine can use the API' })),
+  ]);
 }

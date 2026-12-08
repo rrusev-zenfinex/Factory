@@ -36,7 +36,11 @@ type Outcome = Event | { pause: true };
 
 export async function advance(runId: string, deps: Deps): Promise<RunRow> {
   const { store } = deps;
-  const log = deps.log ?? (() => {});
+  // Every log line is also persisted so the dashboard can show a run's history.
+  const log = (m: string) => {
+    store.addLog(runId, m);
+    deps.log?.(m);
+  };
   const caps = deps.caps ?? DEFAULT_CAPS;
 
   const finish = async (run: RunRow): Promise<RunRow> => {
@@ -56,11 +60,14 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
 
     let outcome: Outcome;
     try {
-      outcome = (await budgetCheck(run, deps)) ?? (await handlers[run.state]!(run, deps));
+      // A cancel request wins over everything, including a run that is parked waiting for a human.
+      outcome = run.cancelRequested ? { type: 'abort', reason: 'cancelled by a human' } : (await budgetCheck(run, deps)) ?? (await handlers[run.state]!(run, deps));
     } catch (e) {
       if (e instanceof FatalRunError) {
+        log(`[${run.id}] fatal: ${e.message.split('\n')[0]}`);
         outcome = { type: 'error', message: e.message };
       } else {
+        log(`[${run.id}] crashed in ${run.state}: ${(e as Error).message.split('\n')[0]} (the run can be resumed)`);
         // Unexpected failure (crash, network, ...): leave the persisted state untouched so `resume` retries this stage.
         store.setStatus(runId, 'paused');
         throw e;
@@ -69,6 +76,7 @@ export async function advance(runId: string, deps: Deps): Promise<RunRow> {
 
     if ('pause' in outcome) {
       store.setStatus(runId, 'paused');
+      log(`[${run.id}] waiting for a human in ${run.state}`);
       const q = store.openQuestion(runId, 'gate') ?? store.openQuestion(runId, 'clarify') ?? store.openQuestion(runId, 'budget');
       if (q) await deps.notifier?.notify({ runId, kind: q.kind === 'budget' ? 'budget' : 'input_needed', title: `Input needed: ${run.workItem.title}`, text: q.question.slice(0, 1500) });
       return store.getRun(runId)!;

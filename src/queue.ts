@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { RunOptionsSchema, type RunOptions } from './options.js';
 
-export type QueueStatus = 'queued' | 'running' | 'done' | 'failed';
+export type QueueStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface QueueItem {
   id: number;
   adapter: string;
   ref: string;
   target: string;
+  options: RunOptions;
   status: QueueStatus;
   runId: string | null;
   createdAt: string;
@@ -25,10 +27,14 @@ const now = () => new Date().toISOString();
 export class Queue {
   constructor(private readonly db: DatabaseSync) {
     this.db.exec(SCHEMA);
+    const cols = (this.db.prepare('PRAGMA table_info(queue)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('options')) this.db.exec("ALTER TABLE queue ADD COLUMN options TEXT NOT NULL DEFAULT '{}'");
   }
 
-  enqueue(i: { adapter: string; ref: string; target: string }): QueueItem {
-    const r = this.db.prepare('INSERT INTO queue (adapter, ref, target, created_at) VALUES (?,?,?,?)').run(i.adapter, i.ref, i.target, now());
+  enqueue(i: { adapter: string; ref: string; target: string; options?: Partial<RunOptions> }): QueueItem {
+    const r = this.db
+      .prepare('INSERT INTO queue (adapter, ref, target, options, created_at) VALUES (?,?,?,?,?)')
+      .run(i.adapter, i.ref, i.target, JSON.stringify(RunOptionsSchema.parse(i.options ?? {})), now());
     return this.get(Number(r.lastInsertRowid))!;
   }
 
@@ -59,6 +65,11 @@ export class Queue {
     this.db.prepare('UPDATE queue SET status = ?, run_id = ? WHERE id = ?').run(status, runId, id);
   }
 
+  /** Cancel an item that has not started. Returns false when it is already running or finished. */
+  cancel(id: number): boolean {
+    return Number(this.db.prepare("UPDATE queue SET status = 'cancelled' WHERE id = ? AND status = 'queued'").run(id).changes) > 0;
+  }
+
   list(): QueueItem[] {
     return (this.db.prepare('SELECT * FROM queue ORDER BY id DESC').all() as Record<string, unknown>[]).map(toItem);
   }
@@ -70,6 +81,7 @@ function toItem(r: Record<string, unknown>): QueueItem {
     adapter: r.adapter as string,
     ref: r.ref as string,
     target: r.target as string,
+    options: RunOptionsSchema.parse(JSON.parse((r.options as string) || '{}')),
     status: r.status as QueueStatus,
     runId: (r.run_id as string | null) ?? null,
     createdAt: r.created_at as string,

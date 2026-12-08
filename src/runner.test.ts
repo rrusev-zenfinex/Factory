@@ -80,6 +80,17 @@ describe('runner (no LLM calls)', () => {
     expect(prOut.join('\n')).toContain('.factory/plan-v1.md'); // stub implementer's real commit shows in the diff
   });
 
+  it('a cancel request aborts the run at the next stage boundary; log lines are persisted', async () => {
+    const { d } = deps({ planner: [planResult()] }, { stopAfter: 'building' });
+    const run = await newRun();
+    await advance(run.id, d);
+    store.requestCancel(run.id);
+    store.setStatus(run.id, 'running');
+    const done = await advance(run.id, { ...d, stopAfter: undefined });
+    expect(done.state).toBe('escalated');
+    expect(done.ctx.escalationReason).toMatch(/cancelled/);
+    expect(store.getLog(run.id).length).toBeGreaterThan(0);
+  });
   it('integration fails twice then escalates; implementer gets failure reports, not test source', async () => {
     const f = { id: 'f1', request: 'DELETE /notes/1', expected: '204', actual: '500', planRef: 'R1' };
     const { d, agents } = deps({

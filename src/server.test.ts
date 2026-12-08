@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Memory } from './memory.js';
 import { Queue } from './queue.js';
+import { SettingsStore } from './settings.js';
 import { startServer, type RunningServer } from './server.js';
 import { Store } from './store.js';
 
@@ -13,18 +14,21 @@ let srv: RunningServer;
 let base: string;
 let answered: string[];
 let staticDir: string;
+let controllerCalls: string[];
 
 const workItem = { id: 'w1', source: 'prompt', type: 'feature' as const, title: 'Add delete', description: 'd', links: [], sourceRef: null };
 
 async function boot(token?: string) {
   store = new Store(':memory:');
   answered = [];
+  controllerCalls = [];
   staticDir = mkdtempSync(join(tmpdir(), 'dash-'));
   writeFileSync(join(staticDir, 'index.html'), '<!doctype html><title>dash</title>');
   mkdirSync(join(staticDir, 'assets'));
   writeFileSync(join(staticDir, 'assets', 'a.js'), 'console.log(1)');
-  srv = await startServer({ store, memory: new Memory(store.raw), queue: new Queue(store.raw), port: 0, token, onAnswer: (id) => answered.push(id), staticDir });
+  srv = await startServer({ store, memory: new Memory(store.raw), queue: new Queue(store.raw), settings: new SettingsStore(store.raw), controller: { wake: () => controllerCalls.push('wake'), status: () => ({ enabled: true, running: false, active: null }), resume: (id) => (controllerCalls.push('resume ' + id), { ok: true, message: 'resuming' }), cancel: (id) => (controllerCalls.push('cancel ' + id), { ok: true, message: 'cancelling' }), requeue: (id, g) => (controllerCalls.push('requeue ' + id + ' ' + g), { ok: true, message: 'queued', queueId: 1 }) }, workRoot: staticDir, port: 0, token, onAnswer: (id) => answered.push(id), staticDir });
   base = `http://127.0.0.1:${srv.port}`;
+  new SettingsStore(store.raw).set({ targets: [{ name: 'T', path: 'T' }, { name: 'D:\\Sandbox', path: 'D:\\Sandbox' }] });
 }
 const json = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
   fetch(base + path, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -178,5 +182,75 @@ describe('server with token', () => {
     store.addQuestion(run.id, 'clarify', 'q?');
     expect((await json('POST', `/api/runs/${run.id}/answer`, { answer: 'a' })).status).toBe(401);
     expect(answered).toEqual([]);
+  });
+});
+
+describe('control plane', () => {
+  beforeEach(() => boot());
+  const putSettings = (s: unknown) => json('PUT', '/api/settings', s);
+
+  it('settings round-trip, validate, and reject duplicates', async () => {
+    const def = (await (await json('GET', '/api/settings')).json()) as { defaults: { budgetUsd: number }; caps: { review: number } };
+    expect(def.defaults.budgetUsd).toBe(5);
+    expect(def.caps.review).toBe(2);
+    const ok = await putSettings({ targets: [{ name: 'sandbox', path: 'D:/x' }], defaults: { createPr: true, budgetUsd: 9 } });
+    expect(ok.status).toBe(200);
+    expect(((await (await json('GET', '/api/settings')).json()) as { defaults: { budgetUsd: number } }).defaults.budgetUsd).toBe(9);
+    expect((await putSettings({ targets: [{ name: 'a', path: 'p' }, { name: 'a', path: 'q' }] })).status).toBe(400);
+    expect((await putSettings({ caps: { review: 99 } })).status).toBe(400);
+  });
+
+  it('queue refuses unregistered targets, resolves names, stores options, and cancels', async () => {
+    expect((await json('POST', '/api/queue', { adapter: 'prompt', ref: 'x', target: 'C:/Windows' })).status).toBe(400);
+    await putSettings({ targets: [{ name: 'sandbox', path: 'D:/sandbox' }] }); // replaces the fixture targets
+    const r = await json('POST', '/api/queue', { adapter: 'prompt', ref: 'Add thing', target: 'sandbox', options: { budgetUsd: 3, model: 'claude-sonnet-5-5' } });
+    expect(r.status).toBe(201);
+    const item = (await r.json()) as { id: number; target: string; options: { budgetUsd: number; model: string } };
+    expect(item.target).toBe('D:/sandbox');
+    expect(item.options).toMatchObject({ budgetUsd: 3, model: 'claude-sonnet-5-5' });
+    expect(controllerCalls).toContain('wake');
+    expect((await json('POST', `/api/queue/${item.id}/cancel`)).status).toBe(200);
+    expect((await json('POST', `/api/queue/${item.id}/cancel`)).status).toBe(409);
+    expect(((await (await json('GET', '/api/queue')).json()) as { status: string }[])[0]!.status).toBe('cancelled');
+  });
+
+  it('run controls delegate to the controller; unknown runs are 404', async () => {
+    const run = store.createRun(workItem, 'T');
+    expect((await json('POST', `/api/runs/${run.id}/resume`)).status).toBe(200);
+    expect((await json('POST', `/api/runs/${run.id}/cancel`)).status).toBe(200);
+    expect((await json('POST', `/api/runs/${run.id}/requeue`, { guidance: 'use soft delete' })).status).toBe(200);
+    expect(controllerCalls).toEqual([`resume ${run.id}`, `cancel ${run.id}`, `requeue ${run.id} use soft delete`]);
+    expect((await json('POST', '/api/runs/nope/resume')).status).toBe(404);
+  });
+
+  it('serves the run log incrementally', async () => {
+    const run = store.createRun(workItem, 'T');
+    store.addLog(run.id, 'one');
+    store.addLog(run.id, 'two');
+    const all = (await (await json('GET', `/api/runs/${run.id}/log`)).json()) as { id: number; line: string }[];
+    expect(all.map((l) => l.line)).toEqual(['one', 'two']);
+    const rest = (await (await json('GET', `/api/runs/${run.id}/log?after=${all[0]!.id}`)).json()) as { line: string }[];
+    expect(rest.map((l) => l.line)).toEqual(['two']);
+  });
+
+  it('artifacts only serve bare png names from the run artifacts dir', async () => {
+    const run = store.createRun(workItem, 'T');
+    const dir = join(staticDir, run.id, 'c', 'artifacts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'after.png'), 'PNG');
+    writeFileSync(join(staticDir, 'secret.png'), 'nope');
+    expect(((await (await json('GET', `/api/runs/${run.id}/artifacts`)).json()) as string[])).toEqual(['after.png']);
+    expect((await raw(`/api/runs/${run.id}/artifacts/after.png`)).body).toBe('PNG');
+    expect((await raw(`/api/runs/${run.id}/artifacts/..%2F..%2F..%2Fsecret.png`)).status).toBe(404);
+    expect((await raw(`/api/runs/${run.id}/artifacts/missing.png`)).status).toBe(404);
+  });
+
+  it('target validation, doctor and worker toggle', async () => {
+    const bad = (await (await json('POST', '/api/targets/validate', { path: tmpdir() })).json()) as { ok: boolean };
+    expect(bad.ok).toBe(false);
+    const doc = (await (await json('GET', '/api/doctor')).json()) as { name: string; ok: boolean }[];
+    expect(doc.find((c) => c.name === 'Node.js')?.ok).toBe(true);
+    await json('POST', '/api/worker', { enabled: false });
+    expect(((await (await json('GET', '/api/worker')).json()) as { enabled: boolean }).enabled).toBe(false);
   });
 });
