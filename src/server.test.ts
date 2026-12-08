@@ -245,6 +245,13 @@ describe('control plane', () => {
     expect((await raw(`/api/runs/${run.id}/artifacts/missing.png`)).status).toBe(404);
   });
 
+  it('skills round-trip and validate the role', async () => {
+    const ok = await json('PUT', '/api/skills', [{ role: 'reviewer', name: 'Sec', instructions: 'Check authz' }]);
+    expect(ok.status).toBe(200);
+    expect(((await (await json('GET', '/api/skills')).json()) as { enabled: boolean }[])[0]!.enabled).toBe(true);
+    expect((await json('PUT', '/api/skills', [{ role: 'nope', name: 'a', instructions: 'b' }])).status).toBe(400);
+  });
+
   it('target validation, doctor and worker toggle', async () => {
     const bad = (await (await json('POST', '/api/targets/validate', { path: tmpdir() })).json()) as { ok: boolean };
     expect(bad.ok).toBe(false);

@@ -153,7 +153,7 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
     const path = url.pathname;
     const seg = path.split('/').filter(Boolean); // ['api', ...]
     const ok = (body: unknown, status = 200) => ({ status, body });
-    const mutating = method === 'POST' || method === 'PATCH' || method === 'DELETE';
+    const mutating = method === 'POST' || method === 'PATCH' || method === 'DELETE' || method === 'PUT';
 
     if (mutating) {
       if (opts.token && req.headers['x-factory-token'] !== opts.token) throw new HttpError(401, 'missing or invalid x-factory-token');
@@ -275,6 +275,17 @@ export function startServer(opts: ServerOptions): Promise<RunningServer> {
       if (method === 'PUT') {
         try {
           return ok(settings.set(await readJson(req)));
+        } catch (e) {
+          if (e instanceof HttpError) throw e;
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
+    }
+    if (seg[1] === 'skills' && seg.length === 2) {
+      if (method === 'GET') return ok(settings.skills());
+      if (method === 'PUT') {
+        try {
+          return ok(settings.setSkills(await readJson(req)));
         } catch (e) {
           if (e instanceof HttpError) throw e;
           throw new HttpError(400, (e as Error).message);

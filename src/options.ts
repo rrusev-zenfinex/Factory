@@ -52,3 +52,13 @@ export const SettingsSchema = z.object({
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 export const defaultSettings = (): Settings => SettingsSchema.parse({});
+
+/** A reusable instruction block added to one role's system prompt (Skills page). */
+export const SkillSchema = z.object({
+  role: z.enum(ROLE_NAMES),
+  name: z.string().min(1).max(100),
+  instructions: z.string().min(1).max(20_000),
+  enabled: z.boolean().default(true),
+});
+export type Skill = z.infer<typeof SkillSchema>;
+export const SkillListSchema = z.array(SkillSchema).max(200);

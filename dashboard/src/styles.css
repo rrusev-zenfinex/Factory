@@ -75,3 +75,8 @@ pre.diff div.del { background: color-mix(in srgb, var(--bad) 18%, transparent); 
 pre.diff div.hunk { color: var(--accent); }
 .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
 .shots img { width: 100%; border: 1px solid var(--line); border-radius: 6px; }
+
+.roles { display: grid; grid-template-columns: 280px 1fr; gap: 1.5rem; }
+.role { cursor: pointer; margin: .4rem 0; }
+.role.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+@media (max-width: 720px) { .roles { grid-template-columns: 1fr; } }

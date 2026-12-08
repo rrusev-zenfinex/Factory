@@ -67,6 +67,12 @@ export function canUseToolFor(policy: ToolPolicy): CanUseTool {
   };
 }
 
+/** Supplies extra, user-defined system-prompt text for a role (Skills page). Read on every call, so edits apply at once. */
+let skillProvider: ((roleName: string) => string) | undefined;
+export const setSkillProvider = (fn: ((roleName: string) => string) | undefined): void => {
+  skillProvider = fn;
+};
+
 // ---------- one structured-output agent call (retry once on schema failure) ----------
 export interface SdkRun<T> {
   role: RoleSpec;
@@ -96,7 +102,7 @@ export async function runSdkAgent<T>(o: SdkRun<T>): Promise<SdkResult<T>> {
       options: {
         cwd: o.cwd,
         model: o.model ?? o.role.model,
-        systemPrompt: o.system,
+        systemPrompt: o.system + (skillProvider?.(o.role.name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())) ?? ''),
         tools: o.role.tools, // which built-ins exist at all
         allowedTools: [], // nothing is auto-approved; every call goes through canUseTool
         canUseTool: canUseToolFor(o.policy),

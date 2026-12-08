@@ -7,9 +7,10 @@ import { Memory } from './Memory'
 import { NewItem } from './NewItem'
 import { RunView } from './RunView'
 import { Settings } from './Settings'
+import { Skills } from './Skills'
 import { usePoll } from './hooks'
 
-type Tab = 'live' | 'history' | 'inbox' | 'memory' | 'new' | 'settings'
+type Tab = 'live' | 'history' | 'inbox' | 'memory' | 'new' | 'skills' | 'settings'
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('live')
@@ -25,6 +26,7 @@ export default function App() {
     ['inbox', waiting ? `Inbox (${waiting})` : 'Inbox'],
     ['memory', 'Memory'],
     ['new', 'New work item'],
+    ['skills', 'Roles & skills'],
     ['settings', 'Settings'],
   ]
 
@@ -53,6 +55,7 @@ export default function App() {
         {!runId && tab === 'inbox' && <Inbox onChange={inbox.reload} onOpen={setRunId} />}
         {!runId && tab === 'memory' && <Memory />}
         {!runId && tab === 'new' && <NewItem onQueued={() => go('live')} />}
+        {!runId && tab === 'skills' && <Skills />}
         {!runId && tab === 'settings' && <Settings />}
       </main>
     </div>

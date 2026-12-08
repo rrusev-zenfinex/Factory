@@ -106,3 +106,18 @@ describe('worker', () => {
     expect(worker.resume('nope').ok).toBe(false);
   });
 });
+describe('role skills', () => {
+  it('stores skills and renders enabled ones per role only', () => {
+    settings.setSkills([
+      { role: 'implementer', name: 'Errors', instructions: 'Use RFC7807', enabled: true },
+      { role: 'implementer', name: 'Off', instructions: 'ignored', enabled: false },
+      { role: 'reviewer', name: 'Sec', instructions: 'Check authz', enabled: true },
+    ]);
+    expect(settings.promptFor('implementer')).toContain('Use RFC7807');
+    expect(settings.promptFor('implementer')).not.toContain('ignored');
+    expect(settings.promptFor('implementer')).not.toContain('Check authz');
+    expect(settings.promptFor('planner')).toBe('');
+    expect(() => settings.setSkills([{ role: 'bogus', name: 'x', instructions: 'y' }])).toThrow();
+    expect(settings.skills()).toHaveLength(3);
+  });
+});

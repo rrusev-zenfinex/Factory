@@ -6,6 +6,8 @@ import { DryRunPrService, GhPrService } from './pr.js';
 import { createSdkPlanner } from './planner.js';
 import { createRealAgents } from './realAgents.js';
 import type { Deps } from './runner.js';
+import { setSkillProvider } from './sdkAgent.js';
+import { SettingsStore } from './settings.js';
 import { createStubAgents } from './stubs.js';
 import type { Store } from './store.js';
 import { WorkspaceManager } from './workspace.js';
@@ -21,6 +23,8 @@ export function buildDeps(
   settings: Settings,
   extra: { ask?: Deps['ask']; log?: Deps['log']; stopAfter?: Deps['stopAfter'] } = {},
 ): Deps {
+  const skills = new SettingsStore(store.raw);
+  setSkillProvider((role) => skills.promptFor(role));
   const effective = options.model
     ? { planner: options.model, implementer: options.model, tester: options.model, arbiter: options.model, reviewer: options.model, uiTester: options.model, uxExpert: options.model }
     : Object.fromEntries(Object.entries(settings.models).filter(([, v]) => v)); // empty string = built-in default

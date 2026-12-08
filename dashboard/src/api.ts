@@ -58,6 +58,7 @@ export interface Settings {
   models: Partial<Record<string, string>>
   workerEnabled: boolean
 }
+export interface Skill { role: string; name: string; instructions: string; enabled: boolean }
 export interface DoctorCheck { name: string; ok: boolean; detail: string }
 export interface TargetCheck { ok: boolean; error?: string; warning?: string | null; services: { name: string; stack: string; ports: number[]; ui: boolean }[] }
 export interface WorkerStatus { enabled: boolean; running: boolean; active: { itemId: number | null; runId: string } | null }
@@ -97,6 +98,8 @@ export const api = {
   artifacts: (id: string) => req<string[]>('GET', `/api/runs/${id}/artifacts`),
   settings: () => req<Settings>('GET', '/api/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
+  skills: () => req<Skill[]>('GET', '/api/skills'),
+  saveSkills: (s: Skill[]) => req<Skill[]>('PUT', '/api/skills', s),
   doctor: () => req<DoctorCheck[]>('GET', '/api/doctor'),
   validateTarget: (path: string) => req<TargetCheck>('POST', '/api/targets/validate', { path }),
   worker: () => req<WorkerStatus>('GET', '/api/worker'),
