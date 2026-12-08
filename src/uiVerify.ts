@@ -75,7 +75,8 @@ export async function verifyUi(ws: Workspace, plan: Plan, opts: UiVerifyOptions 
   // 3. UX review, only if UI source actually changed: "before" comes from an untouched checkout of the fork point.
   if (uiCodeChanged(changedFiles(ws), services)) {
     const baseDir = baseWorktree(ws);
-    const old = await startUiStack(baseDir, stack, dirname(baseDir));
+    // Own install marker: the base checkout is a different worktree and needs its own node_modules.
+    const old = await startUiStack(baseDir, stack, join(base, 'markers-base'));
     try {
       await captureScreens(old.url, before, ['/']);
     } finally {

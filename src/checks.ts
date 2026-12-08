@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import type { Workspace } from './agents.js';
@@ -14,6 +14,7 @@ export function run(cwd: string, cmd: string, timeoutMs = 10 * 60_000): { code: 
 
 /** Run each service's `install` command once per worktree (fresh worktrees have no node_modules). */
 export function ensureInstalled(dir: string, services: ServiceDescriptor[], marker: string): void {
+  mkdirSync(marker, { recursive: true });
   for (const s of services) {
     const cmd = s.commands.install;
     if (!cmd) continue;

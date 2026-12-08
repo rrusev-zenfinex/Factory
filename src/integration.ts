@@ -70,22 +70,28 @@ function killTree(p: ChildProcess): void {
   else p.kill('SIGKILL');
 }
 
+/** True if something accepts connections on the port on either IPv4 or IPv6 loopback (Vite binds `localhost`, often ::1 only). */
 function waitForPort(port: number, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
-  return new Promise((resolve) => {
-    const tryOnce = () => {
-      const s = createConnection({ port, host: '127.0.0.1' });
+  const probe = (host: string) =>
+    new Promise<boolean>((resolve) => {
+      const s = createConnection({ port, host });
       s.once('connect', () => {
         s.destroy();
         resolve(true);
       });
       s.once('error', () => {
         s.destroy();
-        if (Date.now() > deadline) resolve(false);
-        else setTimeout(tryOnce, 500);
+        resolve(false);
       });
+    });
+  return new Promise((resolve) => {
+    const tryOnce = async () => {
+      if ((await probe('127.0.0.1')) || (await probe('::1'))) return resolve(true);
+      if (Date.now() > deadline) return resolve(false);
+      setTimeout(tryOnce, 500);
     };
-    tryOnce();
+    void tryOnce();
   });
 }
 
@@ -165,7 +171,7 @@ export async function runIntegration(ws: Workspace, plan: Plan, opts: RunnerOpti
       const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `tests/${s.name}/**/*.test.mjs`], {
         cwd: ws.b,
         encoding: 'utf8',
-        env: { ...process.env, BASE_URL: `http://127.0.0.1:${started.find((x) => x.svc.name === s.name)!.port}` },
+        env: { ...process.env, BASE_URL: `http://localhost:${started.find((x) => x.svc.name === s.name)!.port}` },
         timeout: 5 * 60_000,
       });
       const tap = parseTap(run.stdout);

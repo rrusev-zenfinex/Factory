@@ -156,7 +156,7 @@ export async function startUiStack(dir: string, stack: { ui: ServiceDescriptor[]
     throw e;
   }
   const ui = stack.ui[0]!;
-  return { url: `http://127.0.0.1:${ui.ports[0]}`, stop: () => running.forEach(stopService) };
+  return { url: `http://localhost:${ui.ports[0]}`, stop: () => running.forEach(stopService) };
 }
 
 export { copyFileSync, readdirSync };
